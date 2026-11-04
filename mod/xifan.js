@@ -6,6 +6,7 @@
  *   - anime_id-episode_id（episodes() 返回的 input）
  *   - episode_id@source_id（可选指定线路）
  *   - https://next.xifanacg.com/anime/{anime_id}/play/{episode_id}
+ * 未指定 source_id 时，meta 结果按接口顺序返回全部可用线路。
  */
 
 const axios = require('axios');
@@ -443,29 +444,85 @@ async function download(input, options = {}) {
     if (parsed.sourceId != null && candidates.length > 0 && !selected) {
         throw new Error(`稀饭播放接口未返回 source_id=${parsed.sourceId} 的线路`);
     }
-    const mediaUrl = normalizeMediaUrl(selected?.url || payload?.url);
     const animeId = String(payload?.anime_id || parsed.animeId || '').trim() || null;
-    const sourceCode = String(selected?.source_code || '').trim() || null;
-    const pageUrl = animeId
-        ? `${SITE}/anime/${animeId}/play/${parsed.episodeId}${sourceCode ? `?source=${encodeURIComponent(sourceCode)}` : ''}`
-        : null;
-    const isHls = payload?.resolved_action === 'hls' || /\.m3u8(?:[?#]|$)/i.test(mediaUrl);
+    const pageTitle = parsed.episodeNumber == null ? null : `第${formatEpisodeNumber(parsed.episodeNumber)}集`;
+    const buildSource = (candidate, mediaUrl) => {
+        const sourceCode = String(candidate?.source_code || '').trim() || null;
+        const pageUrl = animeId
+            ? `${SITE}/anime/${animeId}/play/${parsed.episodeId}${sourceCode ? `?source=${encodeURIComponent(sourceCode)}` : ''}`
+            : null;
+        const isHls = payload?.resolved_action === 'hls' || /\.m3u8(?:[?#]|$)/i.test(mediaUrl);
+        return {
+            url: mediaUrl,
+            pageUrl,
+            pageTitle,
+            sourceId: candidate?.source_id ?? null,
+            sourceCode,
+            sourceName: candidate?.source_name || null,
+            expectedBytes: positiveNumber(candidate?.expected_bytes),
+            expiresAt: positiveNumber(payload?.expires_at),
+            resolvedAction: payload?.resolved_action || null,
+            hls: isHls,
+        };
+    };
 
-    if (!options.meta) return mediaUrl;
+    const candidatePool = parsed.sourceId == null ? candidates : (selected ? [selected] : []);
+    const usableCandidates = [];
+    const seenUrls = new Set();
+    for (const candidate of candidatePool) {
+        try {
+            const mediaUrl = normalizeMediaUrl(candidate?.url);
+            if (seenUrls.has(mediaUrl)) continue;
+            seenUrls.add(mediaUrl);
+            usableCandidates.push(buildSource(candidate, mediaUrl));
+        } catch (_) {}
+    }
+
+    let fallbackUrl = null;
+    let fallbackError = null;
+    if (payload?.url != null) {
+        try {
+            fallbackUrl = normalizeMediaUrl(payload.url);
+        } catch (error) {
+            fallbackError = error;
+        }
+    }
+
+    if (parsed.sourceId != null) {
+        const source = usableCandidates[0] || (fallbackUrl
+            ? buildSource(selected || { source_id: parsed.sourceId }, fallbackUrl)
+            : null);
+        if (!source) {
+            throw fallbackError || new Error(`稀饭播放接口未返回 source_id=${parsed.sourceId} 的有效线路`);
+        }
+        if (!options.meta) return source.url;
+        return { ...source, candidates };
+    }
+
+    const sources = usableCandidates.slice();
+    if (fallbackUrl && !sources.some((source) => source.url === fallbackUrl)) {
+        sources.push(buildSource(null, fallbackUrl));
+    }
+    if (sources.length === 0) {
+        throw fallbackError || new Error('稀饭播放接口未返回有效下载线路');
+    }
+
+    if (!options.meta) return sources[0].url;
     return {
-        url: mediaUrl,
-        pageUrl,
-        pageTitle: parsed.episodeNumber == null ? null : `第${formatEpisodeNumber(parsed.episodeNumber)}集`,
+        urls: sources,
+        url: sources[0].url,
+        pageUrl: sources[0].pageUrl,
+        pageTitle,
         animeId,
         episodeId: parsed.episodeId,
         episodeNumber: parsed.episodeNumber,
-        sourceId: selected?.source_id ?? parsed.sourceId,
-        sourceCode,
-        sourceName: selected?.source_name || null,
-        expectedBytes: positiveNumber(selected?.expected_bytes),
+        sourceId: sources[0].sourceId,
+        sourceCode: sources[0].sourceCode,
+        sourceName: sources[0].sourceName,
+        expectedBytes: sources[0].expectedBytes,
         expiresAt: positiveNumber(payload?.expires_at),
         resolvedAction: payload?.resolved_action || null,
-        hls: isHls,
+        hls: sources[0].hls,
         candidates,
     };
 }

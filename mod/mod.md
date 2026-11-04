@@ -60,7 +60,7 @@ module.exports = { download, search, episodes };
 
 > 主程序在调用插件时还会用 `AbortSignal` 与插件 Promise 竞速：即便旧插件未处理 `signal`，停止也能立刻结束等待；但只有插件真正把 `signal` 传给网络请求，才能取消底层 HTTP。
 
-### 2.2 下载返回值（二选一）
+### 2.2 下载返回值
 
 主程序通过 `normalizeModResult` 统一处理，支持：
 
@@ -91,18 +91,44 @@ return {
 
 | 字段 | 必填 | 说明 |
 |------|------|------|
-| `url` 或 `mediaUrl` | 是 | 最终可下载的媒体地址（mp4 / m3u8 等）；内置插件也可返回绝对路径的本地 m3u8 |
+| `url` 或 `mediaUrl` | 单线路时是 | 最终可下载的媒体地址（mp4 / m3u8 等）；内置插件也可返回绝对路径的本地 m3u8 |
+| `urls` 或 `mediaUrls` | 多线路时是 | 按优先级排列的下载线路数组，元素可为 URL 字符串或线路对象 |
 | `pageUrl` / `referer` / `refererUrl` | 否 | 下载时的 Referer/Origin 来源页 |
 | `pageTitle` / `title` / `vod_name` | 否 | 视频标题；打印到任务日志，并作为完成响应里的 `title` 字段回传。三个别名按此优先级取首个非空值，**只需返回其中一个** |
 | `cutRanges` | 否 | 压缩时删除的片段数组，如 `[{ "start": 364, "end": 384 }]`；也支持 `MM:SS` / `HH:MM:SS` 字符串 |
 
 其它字段可自行附加（便于调试），主程序会保留在内部 meta 中，但不保证对外暴露。
 
+#### C. 多线路
+
+推荐在对象的 `urls` 数组中按优先级返回多条线路：
+
+```js
+return {
+  urls: [
+    'https://cdn-a.example.com/episode-3.m3u8',
+    {
+      url: 'https://cdn-b.example.com/episode-3.mp4',
+      pageUrl: 'https://site.example/play/3',
+    },
+  ],
+  pageUrl: 'https://site.example/play/3',
+  pageTitle: '某番剧 第3话',
+  cutRanges: [{ start: 364, end: 384 }],
+};
+```
+
+- `urls` 也可写为 `mediaUrls`；`url` / `mediaUrl` 本身也可直接传数组。
+- 插件也可直接返回数组，例如 `return ['https://cdn-a/a.mp4', 'https://cdn-b/a.mp4']`。
+- 每个元素可为 URL 字符串，也可为带 `url`、`pageUrl`、`pageTitle`、`cutRanges` 的对象。
+- 外层元数据会作为所有线路的默认值，线路对象中的同名字段会覆盖它。
+- 主程序按数组顺序下载。当前线路完成 3 次下载尝试仍失败后，自动切换下一条；全部线路失败后任务才报错。M3U8 的播放列表和单个分片各自最多尝试 3 次。
+
 ### 2.3 下载失败时
 
 - 请 **`throw new Error('可读原因')`**
 - 不要返回 `null` / `undefined` / 空字符串
-- 返回的媒体地址若不是 `http(s)` 或绝对路径的本地 m3u8，主程序会报错并中止任务
+- 返回的媒体地址若不是 `http(s)` 或绝对路径的本地 m3u8，该线路会被判定为失败；有后备线路时继续尝试下一条
 
 ---
 
@@ -245,12 +271,13 @@ return {
 
 ## 4. 下载插件解析成功后主程序做什么
 
-1. 取到 `mediaUrl`（及可选 Referer）
-2. 组装下载请求头（UA、Accept；若有 Referer 则带 Referer/Origin）
+1. 取到一条或多条 `mediaUrl`（及可选 Referer）
+2. 按插件返回顺序选择线路，并组装下载请求头（UA、Accept；若有 Referer 则带 Referer/Origin）
 3. 判断是否 m3u8：
    - 含 `.m3u8` → M3U8 分片下载
    - 否则 → MP4 流式下载（支持手动跟随 302；跨站会剥离 Referer/Origin/Cookie）
-4. FFmpeg 压缩到 `mp4/out/`；若插件返回 `cutRanges`，在压缩阶段删除对应片段
+4. 当前线路完成 3 次尝试仍失败时切换下一条线路
+5. 下载成功后 FFmpeg 压缩到 `mp4/out/`；若插件返回 `cutRanges`，在压缩阶段删除对应片段
 
 插件 **只负责解析出可下载地址**，可选提供剪辑参数；不负责落盘、转码、进度上报。
 

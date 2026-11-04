@@ -183,11 +183,20 @@ const processTask = async (urlFragment, file = null, code, res, modName = null, 
             updateStatus(`🔌 任务指定插件: ${requestedMod}`);
         }
 
-        let mediaUrl = null;
-        let downloadHeaders = null;
-        let refererUrl = fullUrl;
+        let downloadSources = [];
         let pageTitle = null;
         let cutRanges = [];
+
+        const setPluginSources = (resolved, fallbackReferer) => {
+            downloadSources = resolved.sources.map((source) => {
+                const refererUrl = source.refererUrl || fallbackReferer || null;
+                return {
+                    ...source,
+                    refererUrl,
+                    downloadHeaders: buildBasicHeaders(refererUrl)
+                };
+            });
+        };
 
         // 1) 用户显式指定插件：只走插件，失败不回退浏览器
         if (requestedMod) {
@@ -195,11 +204,7 @@ const processTask = async (urlFragment, file = null, code, res, modName = null, 
             try {
                 throwIfAborted(state.abortController?.signal);
                 const resolved = await resolveByMod(requestedMod, urlFragment, updateStatus);
-                mediaUrl = resolved.mediaUrl;
-                refererUrl = resolved.refererUrl || refererUrl;
-                pageTitle = resolved.pageTitle || pageTitle;
-                cutRanges = resolved.cutRanges || [];
-                downloadHeaders = buildBasicHeaders(refererUrl);
+                setPluginSources(resolved, fullUrl);
             } catch (e) {
                 if (isAbortError(e) || state.abortController?.signal?.aborted) throw e;
                 updateStatus(`❌ 插件 ${requestedMod} 解析失败: ${e.message || e}`);
@@ -213,146 +218,179 @@ const processTask = async (urlFragment, file = null, code, res, modName = null, 
                     throwIfAborted(state.abortController?.signal);
                     updateStatus('🔌 mgnacg 任务优先使用插件快速解析');
                     const resolved = await resolveByMod('mgnacg', urlFragment, updateStatus);
-                    mediaUrl = resolved.mediaUrl;
-                    refererUrl = resolved.refererUrl || fullUrl;
-                    pageTitle = resolved.pageTitle || pageTitle;
-                    cutRanges = resolved.cutRanges || [];
-                    downloadHeaders = buildBasicHeaders(refererUrl);
+                    setPluginSources(resolved, fullUrl);
                 } catch (e) {
                     if (isAbortError(e) || state.abortController?.signal?.aborted) throw e;
                     updateStatus(`⚠️ 插件 mgnacg 解析失败，回退浏览器抓取: ${e.message || e}`);
-                    mediaUrl = null;
+                    downloadSources = [];
                 }
             } else {
                 updateStatus('⚠️ 未加载 mgnacg 插件，直接使用浏览器抓取');
             }
 
-            if (!mediaUrl) {
+            if (downloadSources.length === 0) {
                 const browserResolved = await resolveMediaByBrowser(fullUrl, updateStatus);
-                mediaUrl = browserResolved.mediaUrl;
-                downloadHeaders = browserResolved.downloadHeaders;
-                refererUrl = browserResolved.refererUrl || fullUrl;
-                pageTitle = browserResolved.pageTitle || pageTitle;
+                downloadSources = [{
+                    mediaUrl: browserResolved.mediaUrl,
+                    downloadHeaders: browserResolved.downloadHeaders,
+                    refererUrl: browserResolved.refererUrl || fullUrl,
+                    pageTitle: browserResolved.pageTitle || null,
+                    cutRanges: []
+                }];
             }
         } else {
             // 3) 其他 http 页面链接：浏览器抓取
             const browserResolved = await resolveMediaByBrowser(fullUrl, updateStatus);
-            mediaUrl = browserResolved.mediaUrl;
-            downloadHeaders = browserResolved.downloadHeaders;
-            refererUrl = browserResolved.refererUrl || fullUrl;
-            pageTitle = browserResolved.pageTitle || pageTitle;
+            downloadSources = [{
+                mediaUrl: browserResolved.mediaUrl,
+                downloadHeaders: browserResolved.downloadHeaders,
+                refererUrl: browserResolved.refererUrl || fullUrl,
+                pageTitle: browserResolved.pageTitle || null,
+                cutRanges: []
+            }];
         }
 
-        if (!mediaUrl) {
+        if (downloadSources.length === 0 || !downloadSources[0].mediaUrl) {
             throw new Error("无法通过任何方式找到有效的视频链接。");
         }
-
-        // 插件可返回本地改写后的 m3u8（绝对路径，如 /tmp/danzhu_xxx.m3u8）；其余仍要求 http(s)
-        const isLocalM3u8 = (() => {
-            const text = String(mediaUrl || '').trim();
-            if (!text || /^https?:\/\//i.test(text)) return false;
-            if (!path.isAbsolute(text)) return false;
-            if (!text.toLowerCase().includes('.m3u8')) return false;
-            return true;
-        })();
-
-        if (!/^https?:\/\//i.test(mediaUrl) && !isLocalM3u8) {
-            throw new Error(`解析结果不是 http(s) 链接或本地 m3u8: ${String(mediaUrl).slice(0, 120)}`);
-        }
-
-        if (isLocalM3u8) {
-            if (!await fs.pathExists(mediaUrl)) {
-                throw new Error(`本地 m3u8 不存在: ${mediaUrl}`);
-            }
-            updateStatus(`📄 使用本地 m3u8: ${mediaUrl}`);
-        }
-
-        const headers = downloadHeaders || buildBasicHeaders(refererUrl);
         if (options.reportCompressionProfile || compressionProfile.id !== API_DEFAULT_RESOLUTION) {
             updateStatus(`🎚 输出规格: ${compressionProfile.label}`);
         }
-
-        const isM3U8 = mediaUrl.toLowerCase().includes('.m3u8');
-        state.currentTask = isM3U8 ? 'M3U8下载' : 'MP4下载';
         state.abortController ||= new AbortController();
         throwIfAborted(state.abortController.signal);
 
-        if (isM3U8) {
-            updateStatus(`📦 M3U8 模式...`);
-            m3u8ResumeDir = await downloadM3U8(
-                mediaUrl,
-                downloadPath,
-                (p, s, seg, speed, retryMessage) => {
-                    const speedText = speed ? ` ${speed}` : '';
-                    updateStatus(retryMessage || null, `📥 下载: ${p}% (${s}) [分片:${seg}]${speedText}`);
-                },
-                state,
-                refererUrl || fullUrl,
-                headers,
-                `${requestedMod || (useDefaultMgnacg ? 'mgnacg' : 'browser')}\n${String(urlFragment)}`
-            );
-        } else {
-            await retryDownload(async () => {
-                let response;
-                try {
-                    const result = await downloadMp4WithRedirects(
+        const sourceCount = downloadSources.length;
+        let downloadError = null;
+        let downloadCompleted = false;
+        for (let sourceIndex = 0; sourceIndex < sourceCount; sourceIndex += 1) {
+            throwIfAborted(state.abortController.signal);
+            const source = downloadSources[sourceIndex];
+            const mediaUrl = String(source.mediaUrl || '').trim();
+            const refererUrl = source.refererUrl || fullUrl;
+            const headers = source.downloadHeaders || buildBasicHeaders(refererUrl);
+            const sourceNumber = sourceIndex + 1;
+            const sourceLabel = `线路 ${sourceNumber}/${sourceCount}`;
+
+            if (sourceCount > 1) {
+                updateStatus(`🔀 尝试${sourceLabel}: ${shortenText(mediaUrl, 100)}`);
+            }
+
+            try {
+                // 插件可返回本地改写后的 m3u8（绝对路径，如 /tmp/danzhu_xxx.m3u8）；其余仍要求 http(s)
+                const isLocalM3u8 = Boolean(
+                    mediaUrl
+                    && !/^https?:\/\//i.test(mediaUrl)
+                    && path.isAbsolute(mediaUrl)
+                    && mediaUrl.toLowerCase().includes('.m3u8')
+                );
+                if (!/^https?:\/\//i.test(mediaUrl) && !isLocalM3u8) {
+                    throw new Error(`解析结果不是 http(s) 链接或本地 m3u8: ${mediaUrl.slice(0, 120)}`);
+                }
+                if (isLocalM3u8) {
+                    if (!await fs.pathExists(mediaUrl)) {
+                        throw new Error(`本地 m3u8 不存在: ${mediaUrl}`);
+                    }
+                    updateStatus(`📄 使用本地 m3u8: ${mediaUrl}`);
+                }
+
+                const isM3U8 = mediaUrl.toLowerCase().includes('.m3u8');
+                state.currentTask = isM3U8 ? 'M3U8下载' : 'MP4下载';
+                if (isM3U8) {
+                    updateStatus(`📦 M3U8 模式...`);
+                    m3u8ResumeDir = await downloadM3U8(
                         mediaUrl,
+                        downloadPath,
+                        (p, s, seg, speed, retryMessage) => {
+                            const speedText = speed ? ` ${speed}` : '';
+                            updateStatus(retryMessage || null, `📥 下载: ${p}% (${s}) [分片:${seg}]${speedText}`);
+                        },
+                        state,
+                        refererUrl || fullUrl,
                         headers,
-                        state.abortController.signal,
-                        getAxiosProxyConfig()
+                        `${requestedMod || (useDefaultMgnacg ? 'mgnacg' : 'browser')}\n${String(urlFragment)}`
                     );
-                    response = result.response;
-                    if (result.hops.length) {
-                        updateStatus(`🔀 跟随重定向 ${result.hops.length} 次: ${result.finalUrl.substring(0, 80)}...`);
-                    }
+                } else {
+                    await retryDownload(async () => {
+                        let response;
+                        try {
+                            const result = await downloadMp4WithRedirects(
+                                mediaUrl,
+                                headers,
+                                state.abortController.signal,
+                                getAxiosProxyConfig()
+                            );
+                            response = result.response;
+                            if (result.hops.length) {
+                                updateStatus(`🔀 跟随重定向 ${result.hops.length} 次: ${result.finalUrl.substring(0, 80)}...`);
+                            }
 
-                    const total = parseInt(response.headers['content-length'] || '0', 10);
-                    const totalMB = (total / 1024 / 1024).toFixed(2);
-                    let curr = 0;
-                    const downloadSpeed = createSpeedAverager();
-                    downloadSpeed.sample(0);
-                    const shouldReportDownloadProgress = createProgressLimiter();
+                            const total = parseInt(response.headers['content-length'] || '0', 10);
+                            const totalMB = (total / 1024 / 1024).toFixed(2);
+                            let curr = 0;
+                            const downloadSpeed = createSpeedAverager();
+                            downloadSpeed.sample(0);
+                            const shouldReportDownloadProgress = createProgressLimiter();
 
-                    const renderDownloadStatus = (now = Date.now()) => {
-                        const p = total ? Math.floor((curr / total) * 100) : 0;
-                        const speed = downloadSpeed.getSpeed(now);
-                        const speedText = speed > 0 ? ` ${formatSpeed(speed)}` : '';
-                        const currMB = (curr / 1024 / 1024).toFixed(2);
-                        updateStatus(null, `📥 下载: ${p}% (${currMB}/${totalMB}MB)${speedText}`);
-                    };
+                            const renderDownloadStatus = (now = Date.now()) => {
+                                const p = total ? Math.floor((curr / total) * 100) : 0;
+                                const speed = downloadSpeed.getSpeed(now);
+                                const speedText = speed > 0 ? ` ${formatSpeed(speed)}` : '';
+                                const currMB = (curr / 1024 / 1024).toFixed(2);
+                                updateStatus(null, `📥 下载: ${p}% (${currMB}/${totalMB}MB)${speedText}`);
+                            };
 
-                    response.data.on('data', (chunk) => {
-                        curr += chunk.length;
-                        downloadSpeed.sample(curr, Date.now());
-                        const p = total ? Math.floor((curr / total) * 100) : 0;
-                        if (!shouldReportDownloadProgress({ percent: p })) return;
-                        renderDownloadStatus();
+                            response.data.on('data', (chunk) => {
+                                curr += chunk.length;
+                                downloadSpeed.sample(curr, Date.now());
+                                const p = total ? Math.floor((curr / total) * 100) : 0;
+                                if (!shouldReportDownloadProgress({ percent: p })) return;
+                                renderDownloadStatus();
+                            });
+
+                            // 下载卡住（无 data 事件）时也周期性刷新，速度会随时间衰减到 0，而不是停在旧值
+                            const speedTimer = setInterval(() => renderDownloadStatus(), 1000);
+                            try {
+                                await pipeline(response.data, fs.createWriteStream(downloadPath));
+                                if (curr === 0) throw new Error('MP4 下载结果为空');
+                            } finally {
+                                clearInterval(speedTimer);
+                            }
+                        } catch (error) {
+                            response?.data?.destroy();
+                            await fs.remove(downloadPath).catch(() => {});
+                            throw error;
+                        }
+                    }, {
+                        signal: state.abortController.signal,
+                        maxAttempts: MAX_DOWNLOAD_ATTEMPTS,
+                        onRetry: (error, failedAttempt) => {
+                            console.warn(`[Retry] ${sourceLabel} MP4 下载第 ${failedAttempt}/${MAX_DOWNLOAD_ATTEMPTS} 次失败: ${error.message || error}`);
+                            updateStatus(
+                                `⚠️ ${sourceCount > 1 ? `${sourceLabel} ` : ''}MP4 下载第 ${failedAttempt} 次失败，准备第 ${failedAttempt + 1} 次重试: ${error.message || error}`,
+                                `🔁 下载重试中（${failedAttempt + 1}/${MAX_DOWNLOAD_ATTEMPTS}）`
+                            );
+                        }
                     });
+                }
 
-                    // 下载卡住（无 data 事件）时也周期性刷新，速度会随时间衰减到 0，而不是停在旧值
-                    const speedTimer = setInterval(() => renderDownloadStatus(), 1000);
-                    try {
-                        await pipeline(response.data, fs.createWriteStream(downloadPath));
-                        if (curr === 0) throw new Error('MP4 下载结果为空');
-                    } finally {
-                        clearInterval(speedTimer);
-                    }
-                } catch (error) {
-                    response?.data?.destroy();
-                    await fs.remove(downloadPath).catch(() => {});
-                    throw error;
+                pageTitle = source.pageTitle || null;
+                cutRanges = source.cutRanges || [];
+                downloadCompleted = true;
+                if (sourceCount > 1) updateStatus(`✅ ${sourceLabel}下载成功`);
+                break;
+            } catch (error) {
+                if (isAbortError(error) || state.abortController.signal.aborted) throw error;
+                downloadError = error;
+                await fs.remove(downloadPath).catch(() => {});
+                if (sourceIndex < sourceCount - 1) {
+                    updateStatus(`⚠️ ${sourceLabel}下载失败，切换到线路 ${sourceNumber + 1}/${sourceCount}: ${error.message || error}`);
                 }
-            }, {
-                signal: state.abortController.signal,
-                maxAttempts: MAX_DOWNLOAD_ATTEMPTS,
-                onRetry: (error, failedAttempt) => {
-                    console.warn(`[Retry] MP4 下载第 ${failedAttempt}/${MAX_DOWNLOAD_ATTEMPTS} 次失败: ${error.message || error}`);
-                    updateStatus(
-                        `⚠️ MP4 下载第 ${failedAttempt} 次失败，准备第 ${failedAttempt + 1} 次重试: ${error.message || error}`,
-                        `🔁 下载重试中（${failedAttempt + 1}/${MAX_DOWNLOAD_ATTEMPTS}）`
-                    );
-                }
-            });
+            }
+        }
+
+        if (!downloadCompleted) {
+            if (sourceCount === 1) throw downloadError;
+            throw new Error(`全部 ${sourceCount} 条下载线路均失败，最后错误: ${downloadError?.message || downloadError}`);
         }
 
         state.currentTask = 'FFmpeg压缩';

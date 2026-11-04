@@ -41,20 +41,55 @@ function normalizeCutRanges(value) {
     return merged;
 }
 
+function getModMetadata(value, defaults = {}) {
+    if (!value || typeof value !== 'object' || Array.isArray(value)) return defaults;
+    const refererUrl = value.pageUrl || value.referer || value.refererUrl || defaults.refererUrl || null;
+    const pageTitle = String(value.pageTitle || value.title || value.vod_name || defaults.pageTitle || '').trim() || null;
+    const cutValue = value.cutRanges ?? value.ffmpegCutRanges ?? value.cuts ?? value.cut;
+    const cutRanges = cutValue == null ? (defaults.cutRanges || []) : normalizeCutRanges(cutValue);
+    return { refererUrl, pageTitle, cutRanges };
+}
+
+function normalizeModSource(value, defaults = {}) {
+    if (typeof value === 'string') {
+        const mediaUrl = value.trim();
+        if (!mediaUrl) throw new Error('插件返回空 URL');
+        return { mediaUrl, ...defaults };
+    }
+    if (!value || typeof value !== 'object' || Array.isArray(value)) {
+        throw new Error(`插件线路返回了不支持的类型: ${Array.isArray(value) ? 'array' : typeof value}`);
+    }
+    const mediaUrl = String(value.url || value.mediaUrl || '').trim();
+    if (!mediaUrl) throw new Error('插件线路对象中缺少 url/mediaUrl');
+    return { mediaUrl, ...getModMetadata(value, defaults) };
+}
+
 function normalizeModResult(result) {
     if (result == null) throw new Error('插件返回空结果');
+
+    let values;
+    let defaults = { refererUrl: null, pageTitle: null, cutRanges: [] };
     if (typeof result === 'string') {
-        const mediaUrl = result.trim();
-        if (!mediaUrl) throw new Error('插件返回空 URL');
-        return { mediaUrl, refererUrl: null, pageTitle: null, cutRanges: [], meta: null };
+        values = [result];
+    } else if (Array.isArray(result)) {
+        values = result;
+    } else if (typeof result === 'object') {
+        defaults = getModMetadata(result, defaults);
+        const multiple = result.urls ?? result.mediaUrls;
+        const urlValue = result.url ?? result.mediaUrl;
+        values = Array.isArray(multiple)
+            ? multiple
+            : Array.isArray(urlValue)
+                ? urlValue
+                : [result];
+    } else {
+        throw new Error(`插件返回了不支持的类型: ${typeof result}`);
     }
-    if (typeof result !== 'object') throw new Error(`插件返回了不支持的类型: ${typeof result}`);
-    const mediaUrl = String(result.url || result.mediaUrl || '').trim();
-    if (!mediaUrl) throw new Error('插件返回对象中缺少 url/mediaUrl');
-    const refererUrl = result.pageUrl || result.referer || result.refererUrl || null;
-    const pageTitle = String(result.pageTitle || result.title || result.vod_name || '').trim() || null;
-    const cutRanges = normalizeCutRanges(result.cutRanges || result.ffmpegCutRanges || result.cuts || result.cut);
-    return { mediaUrl, refererUrl, pageTitle, cutRanges, meta: result };
+
+    if (values.length === 0) throw new Error('插件未返回任何下载线路');
+    const sources = values.map((value) => normalizeModSource(value, defaults));
+    const first = sources[0];
+    return { ...first, sources, meta: typeof result === 'object' ? result : null };
 }
 
 function createModLoader() {

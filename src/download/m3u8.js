@@ -276,18 +276,32 @@ async function downloadM3U8(m3u8Url, outputPath, onProgress, serverState, refere
             }
 
             const playlistUrl = applyProxy(currentUrl);
-            let res;
-            try {
-                res = await axios.get(playlistUrl, {
-                    headers,
-                    timeout: 10000,
-                    signal: serverState.abortController?.signal,
-                    proxy: axiosProxy
-                });
-            } catch (error) {
-                console.error('[Axios Error] M3U8播放列表请求失败\n' + formatAxiosError(error, `playlist=${currentUrl}`));
-                throw error;
-            }
+            const res = await retryDownload(async () => {
+                try {
+                    return await axios.get(playlistUrl, {
+                        headers,
+                        timeout: 10000,
+                        signal: serverState.abortController?.signal,
+                        proxy: axiosProxy
+                    });
+                } catch (error) {
+                    console.error('[Axios Error] M3U8播放列表请求失败\n' + formatAxiosError(error, `playlist=${currentUrl}`));
+                    throw error;
+                }
+            }, {
+                signal: serverState.abortController?.signal,
+                maxAttempts: MAX_DOWNLOAD_ATTEMPTS,
+                onRetry: (error, failedAttempt, maxAttempts) => {
+                    console.warn(`[Retry] M3U8 播放列表第 ${failedAttempt}/${maxAttempts} 次失败: ${error.message || error}`);
+                    onProgress(
+                        0,
+                        '0.00MB',
+                        '播放列表',
+                        '',
+                        `⚠️ M3U8 播放列表第 ${failedAttempt} 次失败，准备第 ${failedAttempt + 1} 次重试`
+                    );
+                }
+            });
             content = res.data;
             if (content.includes('#EXT-X-STREAM-INF')) {
                 const lines = content.split('\n');

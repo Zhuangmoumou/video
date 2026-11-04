@@ -57,7 +57,9 @@ const resolveByMod = async (modName, input, updateStatus) => {
     if (parsed.pageTitle) {
         updateStatus(`📄 页面标题: ${parsed.pageTitle}`);
     }
-    updateStatus(`🔌 插件 ${mod.name} 解析成功: ${parsed.mediaUrl.substring(0, 80)}...`);
+    const sourceCount = parsed.sources.length;
+    const sourceText = sourceCount > 1 ? `${sourceCount} 条线路，首选 ` : '';
+    updateStatus(`🔌 插件 ${mod.name} 解析成功: ${sourceText}${parsed.mediaUrl.substring(0, 80)}...`);
     return parsed;
 };
 const buildDownloadHeaders = async (context, refererUrl, mediaUrl) => {
