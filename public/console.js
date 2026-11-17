@@ -10,6 +10,8 @@ class ApiError extends Error {
 const state = {
     originConfig: [],
     mods: ['none'],
+    searchMods: [],
+    downloadMods: [],
     resolutions: [],
     selectedOrigin: '',
     selectedResolution: 'source',
@@ -19,7 +21,13 @@ const state = {
     streamLock: false,
     timer: null,
     lastServerLogText: '',
-    logHoldUntil: 0
+    logHoldUntil: 0,
+    catalogResults: [],
+    episodeResults: [],
+    expandedResultIndex: -1,
+    selectedEpisodes: new Map(),
+    catalogBusy: false,
+    catalogController: null
 };
 
 const els = {
@@ -29,6 +37,16 @@ const els = {
     taskId: document.getElementById('task-id'),
     regenCode: document.getElementById('regen-code'),
     taskForm: document.getElementById('task-form'),
+    searchForm: document.getElementById('search-form'),
+    searchKeyword: document.getElementById('search-keyword'),
+    searchSubmit: document.getElementById('search-submit'),
+    searchSource: document.getElementById('search-source'),
+    searchStatus: document.getElementById('search-status'),
+    searchResults: document.getElementById('search-results'),
+    episodeActions: document.getElementById('episode-actions'),
+    selectedEpisodeCount: document.getElementById('selected-episode-count'),
+    downloadSelected: document.getElementById('download-selected'),
+    downloadCapabilityNote: document.getElementById('download-capability-note'),
     originSelect: document.getElementById('origin-select'),
     originField: document.querySelector('.origin-field'),
     inputText: document.getElementById('input-text'),
@@ -165,12 +183,33 @@ function renderTemplatePreview() {
 
 function renderMods(mods = ['none']) {
     state.mods = mods.length ? mods : ['none'];
+    state.downloadMods = state.mods.filter((mod) => mod && mod !== 'none');
     const nextSelected = state.mods.includes(els.modSelect.value)
         ? els.modSelect.value
         : (state.mods.includes('none') ? 'none' : state.mods[0]);
     els.modSelect.innerHTML = state.mods.map((mod) => `<option value="${esc(mod)}">${esc(mod)}</option>`).join('');
     els.modSelect.value = nextSelected || 'none';
     syncTemplateMode();
+    updateSearchAvailability();
+    updateEpisodeActions();
+}
+
+function renderSearchProviders(mods = []) {
+    state.searchMods = Array.isArray(mods) ? mods.filter((mod) => typeof mod === 'string' && mod.trim()) : [];
+    updateSearchAvailability();
+}
+
+function updateSearchAvailability(resetStatus = false) {
+    const mod = els.modSelect.value;
+    const selectedMod = mod && mod !== 'none';
+    const supported = selectedMod && state.searchMods.includes(mod);
+    els.searchSource.textContent = !selectedMod
+        ? '搜索站点：请选择新任务插件'
+        : `搜索站点：${mod}${supported ? '' : '（不支持搜索）'}`;
+    els.searchSubmit.disabled = !supported || state.catalogBusy;
+    if (resetStatus) {
+        setCatalogStatus(supported ? '输入关键词后搜索。' : (selectedMod ? '当前插件不支持搜索。' : '请先在新任务中选择插件。'));
+    }
 }
 
 function renderResolutions(resolutions = []) {
@@ -224,6 +263,255 @@ function renderTemplates() {
     `).join('');
 }
 
+function setCatalogStatus(message) {
+    els.searchStatus.textContent = message;
+}
+
+function cancelCatalogRequest() {
+    if (state.catalogController) {
+        state.catalogController.abort();
+        state.catalogController = null;
+    }
+}
+
+function episodeSelectionKey(episode) {
+    return `${episode.mod}\u001f${episode.input}`;
+}
+
+function updateEpisodeActions() {
+    const selected = [...state.selectedEpisodes.values()];
+    const providers = [...new Set(selected.map((episode) => episode.mod))];
+    const unavailable = providers.filter((mod) => !state.downloadMods.includes(mod));
+    const canDownload = selected.length > 0
+        && unavailable.length === 0
+        && !state.busy
+        && !state.streamLock;
+
+    els.episodeActions.hidden = state.catalogResults.length === 0 && selected.length === 0;
+    els.selectedEpisodeCount.textContent = `已选 ${selected.length} 集`;
+    els.downloadSelected.disabled = !canDownload;
+    els.downloadSelected.textContent = state.streamLock ? '任务处理中…' : `下载选中${selected.length ? ` (${selected.length})` : ''}`;
+    els.downloadCapabilityNote.hidden = unavailable.length === 0;
+    els.downloadCapabilityNote.textContent = unavailable.length
+        ? `${unavailable.join('、')} 暂无下载插件`
+        : '';
+    const clearButton = els.episodeActions.querySelector('[data-catalog-action="clear-selection"]');
+    if (clearButton) clearButton.disabled = selected.length === 0;
+}
+
+function renderEpisodeRows() {
+    if (state.catalogBusy && state.expandedResultIndex >= 0 && !state.episodeResults.length) {
+        return '<p class="episode-empty">正在解析分集…</p>';
+    }
+    if (!state.episodeResults.length) {
+        return '<p class="episode-empty">没有解析到分集。</p>';
+    }
+
+    return `<div class="episode-list">${state.episodeResults.map((episode, index) => {
+        const key = episodeSelectionKey(episode);
+        const checked = state.selectedEpisodes.has(key);
+        return `
+            <label class="episode-item${checked ? ' is-selected' : ''}">
+                <input type="checkbox" data-episode-index="${index}" ${checked ? 'checked' : ''}>
+                <span class="episode-title">${esc(episode.title || episode.input)}</span>
+                <span class="episode-code">${esc(episode.input)}</span>
+            </label>
+        `;
+    }).join('')}</div>`;
+}
+
+function renderCatalogResults() {
+    if (!state.catalogResults.length) {
+        const message = state.catalogBusy ? '正在搜索…' : '搜索结果会显示在这里。';
+        els.searchResults.innerHTML = `<p class="empty-state">${esc(message)}</p>`;
+        updateEpisodeActions();
+        return;
+    }
+
+    els.searchResults.innerHTML = state.catalogResults.map((item, index) => {
+        const expanded = state.expandedResultIndex === index;
+        const title = item.title || item.id || '未命名作品';
+        const detail = [
+            item.status || '状态未知',
+            item.episodeCount == null ? '集数未知' : `${item.episodeCount} 集`,
+            item.mod
+        ].filter(Boolean).join(' · ');
+        return `
+            <article class="catalog-result${expanded ? ' is-expanded' : ''}">
+                <div class="catalog-result-heading">
+                    <div class="catalog-result-copy">
+                        <h3>${esc(title)}</h3>
+                        <p>${esc(detail)}</p>
+                    </div>
+                    <button class="button button-small series-toggle" type="button"
+                        data-catalog-action="toggle-series" data-series-index="${index}"
+                        aria-expanded="${expanded}">${expanded ? '收起分集' : '查看分集'}</button>
+                </div>
+                ${expanded ? `<div class="episode-panel">
+                    <div class="episode-panel-heading">
+                        <span>${esc(item.title || item.id || '分集')}</span>
+                        <button class="button button-small" type="button" data-catalog-action="select-all">全选本作</button>
+                    </div>
+                    ${renderEpisodeRows()}
+                </div>` : ''}
+            </article>
+        `;
+    }).join('');
+    updateEpisodeActions();
+}
+
+async function searchCatalog(event) {
+    event.preventDefault();
+    const keyword = els.searchKeyword.value.trim();
+    const mod = els.modSelect.value;
+    if (!keyword) {
+        setCatalogStatus('请输入搜索关键词');
+        els.searchKeyword.focus();
+        return;
+    }
+    if (!mod || mod === 'none' || !state.searchMods.includes(mod)) {
+        setCatalogStatus(mod && mod !== 'none' ? '当前插件不支持搜索。' : '请先在新任务中选择插件。');
+        return;
+    }
+
+    cancelCatalogRequest();
+    state.catalogResults = [];
+    state.episodeResults = [];
+    state.expandedResultIndex = -1;
+    state.selectedEpisodes.clear();
+    state.catalogBusy = true;
+    updateSearchAvailability();
+    renderCatalogResults();
+    setCatalogStatus(`正在搜索 ${mod}…`);
+    const controller = new AbortController();
+    state.catalogController = controller;
+
+    try {
+        const results = await requestJson('/mod', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ action: 'search', mod, keyword, limit: 20 }),
+            signal: controller.signal
+        });
+        if (state.catalogController !== controller) return;
+        if (!Array.isArray(results)) throw new Error('搜索响应格式无效');
+        state.catalogResults = results.map((item) => ({
+            ...item,
+            id: String(item?.id ?? '').trim(),
+            title: String(item?.title ?? '').trim(),
+            mod: String(item?.mod || mod).trim()
+        })).filter((item) => item.id);
+        setCatalogStatus(state.catalogResults.length
+            ? `搜索到 ${state.catalogResults.length} 个作品，展开作品查看分集。`
+            : '没有找到作品。');
+    } catch (error) {
+        if (error.name === 'AbortError') return;
+        if (!handleProtectedError(error)) setCatalogStatus(`搜索失败：${error.message || error}`);
+    } finally {
+        if (state.catalogController === controller) {
+            state.catalogController = null;
+            state.catalogBusy = false;
+            updateSearchAvailability();
+            renderCatalogResults();
+        }
+    }
+}
+
+async function toggleCatalogSeries(index) {
+    if (state.expandedResultIndex === index) {
+        cancelCatalogRequest();
+        state.catalogBusy = false;
+        state.expandedResultIndex = -1;
+        state.episodeResults = [];
+        updateSearchAvailability();
+        renderCatalogResults();
+        setCatalogStatus(`搜索到 ${state.catalogResults.length} 个作品。`);
+        return;
+    }
+
+    const series = state.catalogResults[index];
+    if (!series) return;
+    cancelCatalogRequest();
+    state.expandedResultIndex = index;
+    state.episodeResults = [];
+    state.catalogBusy = true;
+    updateSearchAvailability();
+    renderCatalogResults();
+    setCatalogStatus(`正在解析「${series.title || series.id}」的分集…`);
+    const controller = new AbortController();
+    state.catalogController = controller;
+
+    try {
+        const result = await requestJson('/mod', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ action: 'episodes', mod: series.mod, series }),
+            signal: controller.signal
+        });
+        if (state.catalogController !== controller) return;
+        if (!result || !Array.isArray(result.episodes)) throw new Error('分集响应格式无效');
+        const seriesTitle = String(result.title || series.title || series.id);
+        state.episodeResults = result.episodes.map((item) => {
+            const input = String(item?.input ?? item?.id ?? '').trim();
+            return {
+                ...item,
+                id: String(item?.id ?? input).trim(),
+                input,
+                title: String(item?.title || input).trim(),
+                mod: series.mod,
+                seriesTitle
+            };
+        }).filter((item) => item.input);
+        setCatalogStatus(result.truncated
+            ? `解析到 ${state.episodeResults.length} 集，结果已截断。`
+            : `已解析 ${state.episodeResults.length} 集。`);
+    } catch (error) {
+        if (error.name === 'AbortError') return;
+        if (!handleProtectedError(error)) setCatalogStatus(`分集解析失败：${error.message || error}`);
+    } finally {
+        if (state.catalogController === controller) {
+            state.catalogController = null;
+            state.catalogBusy = false;
+            updateSearchAvailability();
+            renderCatalogResults();
+        }
+    }
+}
+
+function selectAllCurrentEpisodes() {
+    for (const episode of state.episodeResults) {
+        state.selectedEpisodes.set(episodeSelectionKey(episode), episode);
+    }
+    renderCatalogResults();
+}
+
+function clearSelectedEpisodes() {
+    state.selectedEpisodes.clear();
+    renderCatalogResults();
+}
+
+function onCatalogResultsChange(event) {
+    const checkbox = event.target.closest('input[data-episode-index]');
+    if (!checkbox) return;
+    const episode = state.episodeResults[Number(checkbox.dataset.episodeIndex)];
+    if (!episode) return;
+    const key = episodeSelectionKey(episode);
+    if (checkbox.checked) state.selectedEpisodes.set(key, episode);
+    else state.selectedEpisodes.delete(key);
+    checkbox.closest('.episode-item')?.classList.toggle('is-selected', checkbox.checked);
+    updateEpisodeActions();
+}
+
+function onCatalogResultsClick(event) {
+    const button = event.target.closest('[data-catalog-action]');
+    if (!button) return;
+    const action = button.dataset.catalogAction;
+    if (action === 'toggle-series') toggleCatalogSeries(Number(button.dataset.seriesIndex));
+    else if (action === 'select-all') selectAllCurrentEpisodes();
+    else if (action === 'clear-selection') clearSelectedEpisodes();
+    else if (action === 'download') downloadSelectedEpisodes();
+}
+
 function renderState(data = {}) {
     state.busy = Boolean(data.busy);
     els.serverStatus.textContent = state.busy ? '忙碌' : '空闲';
@@ -234,6 +522,7 @@ function renderState(data = {}) {
             setLog(state.lastServerLogText);
         }
     }
+    updateEpisodeActions();
 }
 
 async function readResponsePayload(response) {
@@ -293,6 +582,12 @@ async function postLines(payload) {
     const reader = response.body.getReader();
     const decoder = new TextDecoder();
     let buffer = '';
+    let streamError = '';
+    const consumeLine = (line) => {
+        const message = JSON.parse(line);
+        if (message.type === 'error') streamError = message.error || '任务提交失败';
+        handleStreamMessage(message);
+    };
 
     while (true) {
         const { value, done } = await reader.read();
@@ -301,14 +596,15 @@ async function postLines(payload) {
         while (idx >= 0) {
             const line = buffer.slice(0, idx).trim();
             buffer = buffer.slice(idx + 1);
-            if (line) handleStreamMessage(JSON.parse(line));
+            if (line) consumeLine(line);
             idx = buffer.indexOf('\n');
         }
         if (done) break;
     }
 
     const tail = buffer.trim();
-    if (tail) handleStreamMessage(JSON.parse(tail));
+    if (tail) consumeLine(tail);
+    return streamError;
 }
 
 function formatJsonBlock(value) {
@@ -358,6 +654,7 @@ function lockForm(locked) {
     els.clearLogBtn.disabled = false;
     els.clearOutputBtn.disabled = false;
     syncTemplateMode();
+    updateEpisodeActions();
 }
 
 function collectPayload() {
@@ -410,6 +707,71 @@ function buildAutoFileField(rawInput) {
     return names.some(Boolean) ? names.join(',') : '';
 }
 
+function buildEpisodeOutputName(episode, index, code) {
+    const token = String(episode.input || episode.id || '')
+        .trim()
+        .replace(/[^a-zA-Z0-9._-]+/g, '_')
+        .replace(/\.\.+/g, '_')
+        .replace(/^[_.-]+|[_.-]+$/g, '')
+        .slice(0, 48);
+    return `search_${code}_${String(index + 1).padStart(3, '0')}_${token || 'episode'}`;
+}
+
+async function downloadSelectedEpisodes() {
+    const selected = [...state.selectedEpisodes.values()];
+    if (!selected.length) return;
+    if (state.busy || state.streamLock) {
+        setCatalogStatus('当前有下载任务正在运行，请稍后再提交。');
+        return;
+    }
+
+    const providers = [...new Set(selected.map((episode) => episode.mod))];
+    if (providers.length !== 1) {
+        setCatalogStatus('请选择同一站点的分集后再提交。');
+        return;
+    }
+    const mod = providers[0];
+    if (!state.downloadMods.includes(mod)) {
+        setCatalogStatus(`插件 ${mod} 仅支持搜索，当前没有对应的下载插件。`);
+        return;
+    }
+
+    const inputs = selected.map((episode) => String(episode.input || '').trim());
+    if (inputs.some((input) => !input || input.includes(','))) {
+        setCatalogStatus('分集编号格式不支持批量提交，请检查插件返回的编号。');
+        return;
+    }
+
+    const code = Number(buildCode());
+    const payload = {
+        url: inputs.join(','),
+        file: selected.map((episode, index) => buildEpisodeOutputName(episode, index, code)).join(','),
+        code,
+        resolution: state.selectedResolution,
+        mod
+    };
+    els.taskId.textContent = `#${code}`;
+    setLog(`已提交搜索分集任务（${selected.length} 集）:\n${JSON.stringify(payload, null, 2)}`);
+    setCatalogStatus(`正在下载 ${selected.length} 集…`);
+    lockForm(true);
+    try {
+        const streamError = await postLines(payload);
+        setCatalogStatus(streamError
+            ? `下载任务未能提交：${streamError}`
+            : `所选 ${selected.length} 集的任务已执行结束，请查看运行日志。`);
+    } catch (error) {
+        if (!handleProtectedError(error)) {
+            appendLog(`错误: ${error.message || error}`);
+            setCatalogStatus(`下载失败：${error.message || error}`);
+        }
+    } finally {
+        lockForm(false);
+        await refreshAll().catch((error) => {
+            if (!handleProtectedError(error)) appendLog(`错误: ${error.message || error}`);
+        });
+    }
+}
+
 function redirectToLogin(reason = '') {
     stopAutoRefresh();
     const query = new URLSearchParams();
@@ -434,6 +796,7 @@ async function refreshAll() {
     const bootstrap = await requestJson('/api/ui/bootstrap');
     renderState(bootstrap);
     renderMods(bootstrap.mods || ['none']);
+    renderSearchProviders(bootstrap.searchMods || []);
     renderResolutions(bootstrap.resolutions || []);
     renderFiles(bootstrap.files || []);
     renderOrigins(bootstrap.origins || []);
@@ -495,12 +858,26 @@ async function onLogout() {
 
 function bindEvents() {
     els.logoutBtn.addEventListener('click', onLogout);
+    els.searchForm.addEventListener('submit', searchCatalog);
+    els.modSelect.addEventListener('change', () => {
+        syncTemplateMode();
+        cancelCatalogRequest();
+        state.catalogBusy = false;
+        state.catalogResults = [];
+        state.episodeResults = [];
+        state.expandedResultIndex = -1;
+        state.selectedEpisodes.clear();
+        renderCatalogResults();
+        updateSearchAvailability(true);
+    });
+    els.searchResults.addEventListener('click', onCatalogResultsClick);
+    els.searchResults.addEventListener('change', onCatalogResultsChange);
+    els.episodeActions.addEventListener('click', onCatalogResultsClick);
     els.originSelect.addEventListener('change', () => {
         state.selectedOrigin = els.originSelect.value;
         renderTemplatePreview();
     });
     els.inputText.addEventListener('input', renderTemplatePreview);
-    els.modSelect.addEventListener('change', syncTemplateMode);
     els.resolutionSelect.addEventListener('change', () => {
         state.selectedResolution = els.resolutionSelect.value;
         els.apiStatus.textContent = state.selectedResolution === 'api-default'

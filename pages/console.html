@@ -72,6 +72,40 @@
                 </form>
             </section>
 
+            <section class="section search-section" aria-labelledby="search-title">
+                <header class="section-header search-header">
+                    <div>
+                        <h2 id="search-title">搜索与下载</h2>
+                        <p>搜索作品、展开分集，再把选中的分集加入下载任务。</p>
+                    </div>
+                    <div class="search-meta">
+                        <span id="search-source" class="search-source">搜索站点：跟随新任务插件</span>
+                        <span id="search-status" class="search-status" role="status" aria-live="polite">选择插件后输入关键词</span>
+                    </div>
+                </header>
+
+                <form id="search-form" class="catalog-search-form">
+                    <label class="field search-keyword-field">
+                        <span>关键词</span>
+                        <input id="search-keyword" type="search" maxlength="100" autocomplete="off" placeholder="输入作品名" required>
+                    </label>
+                    <button class="button button-primary search-submit" type="submit" id="search-submit" disabled>搜索</button>
+                </form>
+
+                <div id="episode-actions" class="episode-actions" hidden>
+                    <span id="selected-episode-count" aria-live="polite">已选 0 集</span>
+                    <div class="episode-action-buttons">
+                        <button class="button button-small" type="button" data-catalog-action="clear-selection">清空选择</button>
+                        <button class="button button-primary button-small" type="button" id="download-selected" data-catalog-action="download" disabled>下载选中</button>
+                    </div>
+                    <span id="download-capability-note" class="capability-note" hidden></span>
+                </div>
+
+                <div id="search-results" class="catalog-results" aria-live="polite">
+                    <p class="empty-state">搜索结果会显示在这里。</p>
+                </div>
+            </section>
+
             <section class="section log-section" aria-labelledby="log-title">
                 <header class="section-header">
                     <h2 id="log-title">运行日志</h2>

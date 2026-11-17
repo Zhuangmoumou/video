@@ -117,6 +117,7 @@ module.exports = function createUiRouter({ auth, taskManager, taskService, modLo
         res.setHeader('Cache-Control', 'no-store');
         res.json({
             ...taskService.buildUiState(),
+            searchMods: [...modLoader.searchMods.keys()],
             origins: await getOriginConfig(),
             files: await taskService.getDownloadEntries()
         });
