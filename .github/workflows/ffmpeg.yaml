@@ -109,9 +109,9 @@ jobs:
           APP_PID=$!
           echo "应用程序启动 PID: $APP_PID"
         
-          echo "计时器开始，应用程序将运行5小时。"
-            # 等待 5 小时
-          sleep 5h
+          APP_RUNTIME_SECONDS=$(shuf -i 14400-18000 -n 1)
+          echo "计时器开始，本次随机运行 $((APP_RUNTIME_SECONDS / 3600)) 小时 $((APP_RUNTIME_SECONDS % 3600 / 60)) 分 $((APP_RUNTIME_SECONDS % 60)) 秒。"
+          sleep "$APP_RUNTIME_SECONDS"
         
           echo "时间已到，正在终止应用程序(PID:$APP_PID)..."
             # 使用 kill 命令终止指定的进程
