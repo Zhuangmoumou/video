@@ -2,3 +2,6 @@ mp4
 node_modules
 config.json
 test/
+mod/config/*
+!mod/config/README.md
+!mod/config/*.example.json

@@ -16,13 +16,19 @@
  *   { "url": "https://www.sorani.net/anime/mal/4634/episode/01", "code": 1, "mod": "sorani" }
  *   { "url": "4634-1", "code": 1, "mod": "sorani" }
  *   node mod/sorani.js 4634-1
+ *
+ * 登录凭据：mod/config/sorani.json（参见同目录的 sorani.example.json）。
  */
 
+const fs = require('node:fs/promises');
+const path = require('node:path');
 const axios = require('axios');
 const { getAxiosProxyConfig } = require('../src/download/mp4');
 
 const SITE = 'https://www.sorani.net';
 const API_BASE = 'https://api.sorani.cc/sorani-cms';
+const CONFIG_FILE = path.join(__dirname, 'config', 'sorani.json');
+const CONFIG_LABEL = 'mod/config/sorani.json';
 const SEARCH_API_PATH = '/api/video';
 const HOSTS = new Set(['www.sorani.net', 'sorani.net']);
 const DEFAULT_UA =
@@ -40,6 +46,55 @@ const http = axios.create({
     },
     validateStatus: (status) => status >= 200 && status < 500,
 });
+
+async function getRequestOptions(options) {
+    throwIfAborted(options.signal);
+    let raw;
+    try {
+        raw = await fs.readFile(CONFIG_FILE, 'utf8');
+    } catch (error) {
+        if (error.code !== 'ENOENT') {
+            throw new Error(`无法读取 ${CONFIG_LABEL}（${error.code || '未知错误'}）`);
+        }
+    }
+    let config = {};
+    if (raw !== undefined) {
+        try {
+            config = JSON.parse(raw.replace(/^\uFEFF/, ''));
+        } catch (_) {
+            // JSON.parse 的原始错误可能包含凭据片段，不向日志转发。
+            throw new Error(`${CONFIG_LABEL} 不是有效的 JSON`);
+        }
+        if (!config || typeof config !== 'object' || Array.isArray(config)) {
+            throw new Error(`${CONFIG_LABEL} 必须是 JSON 对象`);
+        }
+    }
+    const values = {};
+    for (const key of ['cookie', 'accessToken', 'userAgent']) {
+        const value = options[key] ?? config[key] ?? '';
+        if (typeof value !== 'string' || /[^\t\x20-\x7e\x80-\xff]/.test(value)) {
+            throw new Error(`sorani ${key} 必须是有效的单行 HTTP 请求头字符串，请检查 ${CONFIG_LABEL}`);
+        }
+        values[key] = value.trim();
+    }
+    const headers = { 'User-Agent': values.userAgent || DEFAULT_UA };
+    const cookie = values.cookie.replace(/^Cookie:\s*/i, '');
+    const token = values.accessToken.replace(/^Bearer\s+/i, '');
+    if (cookie) headers.Cookie = cookie;
+    if (token) headers.Authorization = `Bearer ${token}`;
+    throwIfAborted(options.signal);
+    return { signal: options.signal, headers };
+}
+
+function isLoginRequired(message) {
+    return /请先登录|未登录|登录.{0,12}(?:过期|失效)|(?:token|令牌|凭据|会话).{0,24}(?:过期|失效|无效|expired|invalid)|unauthori[sz]ed|not\s+logged\s+in|login\s+required/i.test(String(message || ''));
+}
+
+function createLoginError() {
+    const error = new Error(`sorani 需要登录或登录凭据已失效，请在 ${CONFIG_LABEL} 中填写或更新 accessToken；Cookie 可通过 cookie 字段传入`);
+    error.code = 'SORANI_AUTH_REQUIRED';
+    return error;
+}
 
 function throwIfAborted(signal) {
     if (signal?.aborted) {
@@ -232,6 +287,9 @@ function unwrapApi(payload, label) {
     }
 
     const code = payload.code;
+    if (Number(code) === 401 || isLoginRequired(payload.message || payload.msg)) {
+        throw createLoginError();
+    }
     const ok =
         payload.success === true ||
         code === 200 ||
@@ -248,14 +306,17 @@ function unwrapApi(payload, label) {
     return payload.data !== undefined ? payload.data : payload;
 }
 
-async function apiGet(pathname, { retries = 2, signal } = {}) {
+async function apiGet(pathname, { retries = 2, signal, headers } = {}) {
     const url = `${API_BASE}${pathname.startsWith('/') ? pathname : `/${pathname}`}`;
     let lastError;
 
     for (let attempt = 0; attempt <= retries; attempt += 1) {
         throwIfAborted(signal);
         try {
-            const res = await http.get(url, { signal, proxy: getAxiosProxyConfig() });
+            const res = await http.get(url, { signal, headers, proxy: getAxiosProxyConfig() });
+            if (res.status === 401 || (res.status === 403 && isLoginRequired(res.data?.message || res.data?.msg))) {
+                throw createLoginError();
+            }
             if (res.status === 429 || res.status === 502 || res.status === 503 || res.status === 504) {
                 throw new Error(`HTTP ${res.status}`);
             }
@@ -264,6 +325,7 @@ async function apiGet(pathname, { retries = 2, signal } = {}) {
             }
             return unwrapApi(res.data, pathname);
         } catch (error) {
+            if (error?.code === 'SORANI_AUTH_REQUIRED') throw error;
             if (error?.name === 'AbortError' || error?.name === 'CanceledError' || error?.code === 'ERR_CANCELED' || signal?.aborted) {
                 throw error;
             }
@@ -345,9 +407,10 @@ function pickEpisodeOrder(requested, orders, detail) {
     return list[list.length - 1];
 }
 
-async function resolvePlayUrl(episodeId, lineCode, signal) {
+async function resolvePlayUrl(episodeId, lineCode, requestOptions) {
     const query = lineCode ? `?lineCode=${encodeURIComponent(lineCode)}` : '';
     const path = `/api/video/episode/${episodeId}/play${query}`;
+    const { signal } = requestOptions;
 
     // 播放接口有频率限制，失败时退避重试
     let lastMessage = '';
@@ -357,10 +420,11 @@ async function resolvePlayUrl(episodeId, lineCode, signal) {
             await sleep(800 * attempt, signal);
         }
 
-        const data = await apiGet(path, { retries: 1, signal });
+        const data = await apiGet(path, { ...requestOptions, retries: 1 });
         const playUrl = String(data?.playUrl || '').trim();
         const canPlay = data?.canPlay;
         const message = data?.message || data?.msg || '';
+        if (isLoginRequired(message)) throw createLoginError();
 
         if (playUrl && /^https?:\/\//i.test(playUrl) && canPlay !== false) {
             return {
@@ -401,8 +465,9 @@ async function listEpisodes(input, options = {}) {
         throw new Error('maxEpisodes 必须是 1 到 500 之间的整数');
     }
     throwIfAborted(signal);
+    const requestOptions = await getRequestOptions(options);
 
-    const detail = await apiGet(`/api/video/${videoId}`, { signal });
+    const detail = await apiGet(`/api/video/${videoId}`, requestOptions);
 
     // The detail endpoint already contains episode IDs, orders, and titles.
     // Prefer this embedded list so recursive listing does not depend on the
@@ -456,7 +521,7 @@ async function listEpisodes(input, options = {}) {
         };
     }
 
-    const lines = await apiGet(`/api/video/${videoId}/play-lines`, { signal });
+    const lines = await apiGet(`/api/video/${videoId}/play-lines`, requestOptions);
     const line = pickLine(lines, parsed);
     const lineCode = String(line?.code || '').trim();
     if (!lineCode) throw new Error('播放线路缺少 code');
@@ -468,14 +533,14 @@ async function listEpisodes(input, options = {}) {
     const lineIndex = Math.max(0, availableLines.indexOf(line)) + 1;
     const rawOrders = await apiGet(
         `/api/video/${videoId}/play-lines/${encodeURIComponent(lineCode)}/episode-orders`,
-        { signal },
+        requestOptions,
     );
     const orders = [...new Set(normalizeOrders(rawOrders))];
     const episodes = await mapWithConcurrency(orders.slice(0, maxEpisodes), 4, async (order) => {
         throwIfAborted(signal);
         const episode = await apiGet(
             `/api/video/episode/video/${videoId}/episode/${encodeURIComponent(String(order))}`,
-            { signal },
+            requestOptions,
         );
         const episodeId = Number(episode?.episodeId ?? episode?.id);
         if (!Number.isFinite(episodeId) || episodeId <= 0) {
@@ -514,17 +579,18 @@ async function search(keyword, options = {}) {
     if (!query) throw new Error('搜索关键词不能为空');
     const limit = normalizeSearchLimit(options.limit, 20, 50);
     const sources = buildSearchSources(query, limit);
+    const requestOptions = await getRequestOptions(options);
     const errors = [];
     let completed = 0;
 
     for (const source of sources) {
         throwIfAborted(options.signal);
         try {
-            const results = await fetchSearchSource(source, query, options.signal);
+            const results = await fetchSearchSource(source, query, requestOptions);
             completed += 1;
             if (results.length) return results.slice(0, limit);
         } catch (error) {
-            if (options.signal?.aborted) throw error;
+            if (options.signal?.aborted || error?.code === 'SORANI_AUTH_REQUIRED') throw error;
             errors.push(`${source.url}: ${error.message}`);
         }
     }
@@ -564,9 +630,9 @@ function buildSearchSources(keyword, limit) {
     ];
 }
 
-async function fetchSearchSource(source, keyword, parentSignal) {
+async function fetchSearchSource(source, keyword, requestOptions) {
     const { response, body } = await fetchTextWithTimeout(source.url, {
-        signal: parentSignal,
+        signal: requestOptions.signal,
         headers: {
             'User-Agent': DEFAULT_UA,
             Accept: source.type === 'json'
@@ -574,8 +640,10 @@ async function fetchSearchSource(source, keyword, parentSignal) {
                 : 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
             'Accept-Language': 'zh-CN,zh;q=0.9',
             Referer: `${SITE}/`,
+            ...requestOptions.headers,
         },
     });
+    if (response.status === 401) throw createLoginError();
     if (!response.ok) {
         if ([400, 404, 405].includes(response.status)) return [];
         throw new Error(`HTTP ${response.status} ${response.statusText}`);
@@ -596,7 +664,7 @@ function parseSearchJson(body) {
     }
     const results = [];
     const seen = new Set();
-    collectSearchObjects(payload, results, seen);
+    collectSearchObjects(unwrapApi(payload, '搜索'), results, seen);
     return results;
 }
 
@@ -807,17 +875,21 @@ async function fetchTextWithTimeout(url, options = {}, timeoutMs = 15000) {
  * @param {object} [options]
  * @param {boolean} [options.meta]
  * @param {AbortSignal} [options.signal] 任务中止信号（主程序 stop 时传入）
+ * @param {string} [options.cookie] 覆盖配置文件中的 Cookie
+ * @param {string} [options.accessToken] 覆盖配置文件中的 Bearer 令牌
+ * @param {string} [options.userAgent] 覆盖配置文件中的 User-Agent
  */
 async function download(input, options = {}) {
     const parsed = normalizeInput(input);
     const { videoId, pageUrl } = parsed;
     const signal = options.signal;
     throwIfAborted(signal);
+    const requestOptions = await getRequestOptions(options);
 
-    const detail = await apiGet(`/api/video/${videoId}`, { signal });
+    const detail = await apiGet(`/api/video/${videoId}`, requestOptions);
     const title = String(detail?.title || '').trim() || null;
 
-    const lines = await apiGet(`/api/video/${videoId}/play-lines`, { signal });
+    const lines = await apiGet(`/api/video/${videoId}/play-lines`, requestOptions);
     const line = pickLine(lines, parsed);
     const lineCode = String(line?.code || '').trim();
     if (!lineCode) {
@@ -826,7 +898,7 @@ async function download(input, options = {}) {
 
     const orders = await apiGet(
         `/api/video/${videoId}/play-lines/${encodeURIComponent(lineCode)}/episode-orders`,
-        { signal },
+        requestOptions,
     );
     const episodeOrder = pickEpisodeOrder(parsed.episodeOrder, orders, detail);
 
@@ -836,7 +908,7 @@ async function download(input, options = {}) {
         : String(episodeOrder);
     const episode = await apiGet(
         `/api/video/episode/video/${videoId}/episode/${encodeURIComponent(orderPath)}`,
-        { signal },
+        requestOptions,
     );
     const episodeId = Number(episode?.episodeId ?? episode?.id);
     if (!Number.isFinite(episodeId) || episodeId <= 0) {
@@ -846,7 +918,7 @@ async function download(input, options = {}) {
     const episodeTitle = pickEpisodeTitle(episode, episodeOrder);
     const finalPageUrl = buildPageUrl(videoId, episodeOrder);
 
-    const play = await resolvePlayUrl(episodeId, lineCode, signal);
+    const play = await resolvePlayUrl(episodeId, lineCode, requestOptions);
     const mediaUrl = play.playUrl;
 
     if (!/^https?:\/\//i.test(mediaUrl)) {

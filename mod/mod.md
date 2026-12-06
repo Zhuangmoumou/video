@@ -21,6 +21,10 @@
 
 非法名称（含路径、空格、特殊字符等）会被拒绝。
 
+插件的配置和辅助文件统一存放在 `mod/config/`，按插件名区分。加载器只扫描 `mod/` 顶层的 `*.js`，不会加载该配置目录；实际配置默认由 Git 忽略，只提交说明和示例模板。各插件负责读取自己的文件，详见 [配置说明](config/README.md)。
+
+Sorani 的登录凭据使用 `mod/config/sorani.json`，支持 `accessToken`、`cookie`、`userAgent`；配置修改在下次操作时生效。
+
 ---
 
 ## 2. 插件接口
@@ -359,5 +363,8 @@ node mod/mgnacg.js 1619-3-2
 | `mgnacg` | `mod/mgnacg.js` | 默认编号下载解析，并提供 mgnacg 作品搜索、状态、集数和分集编号 |
 | `danzhu` | `mod/danzhu.js` | 解析 dm.danzhuacg.com 播放页/编号为 m3u8，并在 playlist 层剔除广告分片 |
 | `sorani` | `mod/sorani.js` | 提供 www.sorani.net 搜索和分集编号，并将番剧编号/URL 解析为 AES-128 m3u8 直链（需带站点 Referer） |
+| `bainiaoshe` | `mod/bainiaoshe.js` | 提供 bainiaoshe.com 动画搜索、分集和带备用线路的播放直链；播放需配置登录凭据 |
+
+白鸟社示例：搜索 `{ "action": "search", "mod": "bainiaoshe", "keyword": "葬送" }`；分集 `{ "action": "episodes", "mod": "bainiaoshe", "id": "JMS_ANM_2921" }`；下载 `{ "url": "JMS_ANM_2921-1", "code": 1, "mod": "bainiaoshe" }`。集序号从 1 开始，按列表顺序包含 SP，省略时取第 1 集。登录配置见 [配置说明](config/README.md#白鸟社登录配置)。
 
 参考实现与线路说明见 `mgnacg.js` 文件头注释。
