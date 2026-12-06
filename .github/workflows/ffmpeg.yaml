@@ -54,10 +54,48 @@ jobs:
           # 以服务挂载后台启动 Cloudflare Tunnel
           sudo cloudflared service install $API_KEY
 
-      - name: Create config.json from secret
+      - name: Create runtime configs from secrets
+        env:
+          CONFIG_JSON: ${{ secrets.CONFIG_JSON }}
+          SORANI_CONFIG_JSON: ${{ secrets.SORANI_CONFIG_JSON }}
+          BAINIAOSHE_CONFIG_JSON: ${{ secrets.BAINIAOSHE_CONFIG_JSON }}
         run: |
-          echo '${{ secrets.CONFIG_JSON }}' > config.json
-          echo "config.json 已创建"
+          node <<'NODE'
+          const fs = require('node:fs');
+          const path = require('node:path');
+          const definitions = [
+            ['CONFIG_JSON', 'config.json', true],
+            ['SORANI_CONFIG_JSON', 'mod/config/sorani.json', false],
+            ['BAINIAOSHE_CONFIG_JSON', 'mod/config/bainiaoshe.json', false],
+          ];
+          const configs = [];
+          for (const [name, file, required] of definitions) {
+            const raw = process.env[name];
+            if (!raw?.trim()) {
+              if (!required) continue;
+              console.error(`${name} 未配置`);
+              process.exit(1);
+            }
+            let config;
+            try {
+              config = JSON.parse(raw.replace(/^\uFEFF/, ''));
+            } catch (_) {
+              console.error(`${name} 不是有效的 JSON`);
+              process.exit(1);
+            }
+            if (!config || typeof config !== 'object' || Array.isArray(config)) {
+              console.error(`${name} 必须是 JSON 对象`);
+              process.exit(1);
+            }
+            configs.push([file, config]);
+          }
+          for (const [file, config] of configs) {
+            fs.mkdirSync(path.dirname(file), { recursive: true });
+            fs.writeFileSync(file, JSON.stringify(config, null, 4) + '\n', { mode: 0o600 });
+            fs.chmodSync(file, 0o600);
+            console.log(`${file} 已创建`);
+          }
+          NODE
 
       - name: Start App（开始运行）
         env:

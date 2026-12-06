@@ -430,6 +430,8 @@ curl -N -H 'Content-Type: application/json' \
 
 白鸟社使用 `mod/config/bainiaoshe.json`，格式参考 `bainiaoshe.example.json`。下载示例：`{ "url": "JMS_ANM_2921-1", "code": 1, "mod": "bainiaoshe" }`。后缀为从 1 开始的列表序号，包含 SP；省略后缀取第 1 集。站点详情使用弹层，搜索结果的 URL 会打开对应站内搜索页，下载请使用分集返回的 `id` / `input`。
 
+通过 GitHub Actions 运行时，在仓库 Actions Secrets 中设置 `SORANI_CONFIG_JSON` 或 `BAINIAOSHE_CONFIG_JSON`，值为对应配置文件的完整 JSON。工作流会在启动服务前写入文件；详见 [GitHub Actions 配置](mod/config/README.md#github-actions-配置)。
+
 ### 任务解析策略
 
 | 请求 | 插件选择 | 失败回退 |

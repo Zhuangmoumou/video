@@ -61,3 +61,27 @@ JSON.parse(localStorage.getItem('sorani_auth_token') || sessionStorage.getItem('
 ```
 
 配置在每次操作时重新读取。搜索和分集列表目前支持匿名访问，播放接口要求登录；登录过期、观看额度耗尽或请求受限会给出对应提示。播放请求可能消耗站点观看额度，插件不会自动重试该请求，也不会自动解锁额度。凭据只发给站点 API，不会附在媒体直链中。
+
+## GitHub Actions 配置
+
+`.github/workflows/ffmpeg.yaml` 在启动服务前，从仓库的 Actions Secrets 生成配置文件。在仓库 **Settings → Secrets and variables → Actions → New repository secret** 中设置：
+
+| Secret 名称 | 生成的文件 | 是否必填 |
+|-------------|-------------|----------|
+| `CONFIG_JSON` | `config.json` | 是，原有主配置 |
+| `SORANI_CONFIG_JSON` | `mod/config/sorani.json` | 否，使用 Sorani 登录时填写 |
+| `BAINIAOSHE_CONFIG_JSON` | `mod/config/bainiaoshe.json` | 否，使用白鸟社登录时填写 |
+
+每个 Secret 的值都是对应配置文件的完整 JSON 内容，不是单独的 Cookie 或 Token。例如 `BAINIAOSHE_CONFIG_JSON`：
+
+```json
+{
+    "accessToken": "",
+    "cookie": "jms_session_v1=你的实际Cookie值",
+    "userAgent": ""
+}
+```
+
+也可以把本地已验证成功的配置文件全文复制到对应 Secret，Cookie 数组格式同样支持。未设置的插件 Secret 会跳过；已设置但 JSON 格式错误时工作流会在启动前失败。写入文件仅允许当前用户读写，日志不会输出配置内容。
+
+更新 Secret 后需要重新运行工作流，运行中的任务不会自动同步 GitHub Secrets。Cookie 或 Token 过期时，先更新对应 Secret，再启动新任务。
