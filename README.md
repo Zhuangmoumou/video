@@ -1,6 +1,6 @@
 # Video Console
 
-Node.js 视频解析、下载与 FFmpeg 处理服务。支持插件扩展站点解析、浏览器降级嗅探、MP4/M3U8 下载、FFmpeg 压缩/裁剪，并提供 Web 控制台和兼容旧协议的 API。
+Node.js 视频解析、下载与 FFmpeg 处理服务。支持插件扩展站点解析、浏览器降级嗅探、MP4/M3U8 下载、FFmpeg 压缩/裁剪，并提供 Web 控制台、WebSocket API 和兼容旧协议的 API。
 
 ---
 
@@ -15,6 +15,7 @@ Node.js 视频解析、下载与 FFmpeg 处理服务。支持插件扩展站点�
 - [目录结构](#目录结构)
 - [Web 控制台](#web-控制台)
 - [API 接口](#api-接口)
+  - [WebSocket API（/ws）](docs/ws-api.md)
   - [Web 控制台 API（/api/task/*）](#web-控制台-api-apitask)
 - [插件系统（mod）](#插件系统mod)
 - [分辨率档位](#分辨率档位)
@@ -163,6 +164,9 @@ Web 控制台提供"编号 → 打开"功能，将用户输入的编号（如 `1
 | 变量 | 说明 | 默认值 |
 |------|------|--------|
 | `PORT` | 服务监听端口 | `9898` |
+| `VIDEO_DATA_DIR` | 持久化任务记录和完整日志目录 | `data/` |
+| `VIDEO_DOWNLOAD_DIR` | 服务器媒体下载目录 | `mp4/` |
+| `VIDEO_OUTPUT_DIR` | 成品和日志导出目录 | `mp4/out/` |
 | `VIDEO_UI_PASSWORD_HASH` | 密码哈希（优先于 config.json） | - |
 | `VIDEO_UI_PASSWORD` | 明文密码（优先于 config.json） | - |
 | `VIDEO_UI_SESSION_TTL_MS` | 会话 TTL | `43200000` |
@@ -280,7 +284,9 @@ mp4/                     下载/输出目录
 
 ## API 接口
 
-服务提供两套 API：Web 控制台使用的 `/api/task/*`（Cookie 鉴权）
+新客户端可使用 [`/ws` WebSocket API](docs/ws-api.md)，通过一个连接进行认证、搜索、任务管理、状态订阅、文件管理和完整日志读取，文件下载仍走 HTTP GET。支持临时会话续期、断线重新订阅、持久化任务恢复和成品补下载。
+
+Web 控制台继续使用 `/api/task/*`（Cookie 鉴权），旧客户端的 `POST /` 接口保持兼容。
 
 ### Web 控制台 API（/api/task/*）
 

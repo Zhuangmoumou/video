@@ -1,8 +1,9 @@
 const fs = require('fs-extra');
 const path = require('path');
+const crypto = require('crypto');
 const { pipeline } = require('stream/promises');
-const { ROOT_DIR, OUT_DIR, API_DEFAULT_RESOLUTION, FRONTEND_DEFAULT_RESOLUTION, RESOLUTION_PRESETS, getUiResolutionOptions } = require('./config');
-const { sanitizeModName, sanitizeTaskFileBase, resolveInsideDir, splitTaskFiles } = require('./utils/validation');
+const { ROOT_DIR, OUT_DIR, API_DEFAULT_RESOLUTION, FRONTEND_DEFAULT_RESOLUTION, RESOLUTION_PRESETS, getUiResolutionOptions, getCompressionProfile } = require('./config');
+const { sanitizeModName, sanitizeTaskFileBase, resolveInsideDir, splitTaskFiles, splitTaskUrls, parseTaskCode } = require('./utils/validation');
 const { createProgressLimiter, createSpeedAverager } = require('./utils/progress');
 const { isAbortError, throwIfAborted } = require('./utils/abort');
 const { MAX_DOWNLOAD_ATTEMPTS, retryDownload } = require('./utils/retry');
@@ -96,22 +97,20 @@ const buildUiState = () => {
 };
 const forceCleanFiles = async () => {
     const deletedFiles = [];
-    try {
-        const rootFiles = await fs.readdir(ROOT_DIR);
-        for (const file of rootFiles) {
-            const filePath = path.join(ROOT_DIR, file);
-            const stat = await fs.stat(filePath);
-            if (stat.isFile() || (stat.isDirectory() && file.startsWith('m3u8_tmp_'))) {
-                await fs.remove(filePath);
-                deletedFiles.push(file);
-            }
+    const rootFiles = await fs.readdir(ROOT_DIR);
+    for (const file of rootFiles) {
+        const filePath = path.join(ROOT_DIR, file);
+        const stat = await fs.stat(filePath);
+        if (stat.isFile() || (stat.isDirectory() && file.startsWith('m3u8_tmp_'))) {
+            await fs.remove(filePath);
+            deletedFiles.push(file);
         }
-        const outFiles = await fs.readdir(OUT_DIR);
-        for (const file of outFiles) {
-            const filePath = path.join(OUT_DIR, file);
-            await fs.remove(filePath); deletedFiles.push(`out/${file}`);
-        }
-    } catch (e) {}
+    }
+    const outFiles = await fs.readdir(OUT_DIR);
+    for (const file of outFiles) {
+        await fs.remove(path.join(OUT_DIR, file)); deletedFiles.push(`out/${file}`);
+    }
+    taskManager.store.publish('files', 'files.cleared', { deleted: deletedFiles });
     return deletedFiles;
 };
 const processTask = async (urlFragment, file = null, code, res, modName = null, options = {}) => {
@@ -152,8 +151,10 @@ const processTask = async (urlFragment, file = null, code, res, modName = null, 
 
     const downloadPath = resolveInsideDir(ROOT_DIR, fileName);
     const outPath = resolveInsideDir(OUT_DIR, fileName);
+    const itemIndex = options.index || 0;
+    taskManager.beginItem(itemIndex, urlFragment, { mod: requestedMod, resolution: compressionProfile.id });
     state.res = res;
-    if (options.attachResponseClose !== false) res.on('close', () => {
+    if (res && options.attachResponseClose !== false) res.on('close', () => {
         if (state.res === res) {
             console.log(`[T ${code}] 客户端连接已断开，任务继续执行`);
             state.res = null; // 客户端断开后不再写入
@@ -162,7 +163,7 @@ const processTask = async (urlFragment, file = null, code, res, modName = null, 
     let logHistory = [];
     let m3u8ResumeDir = null;
 
-    const updateStatus = (newLogMsg, dynamicStatus = "") => {
+    const updateStatus = (newLogMsg, dynamicStatus = "", metrics = null) => {
         if (newLogMsg) {
             logHistory.push(newLogMsg);
             console.log(`[T ${code}] ${newLogMsg}`);
@@ -171,6 +172,11 @@ const processTask = async (urlFragment, file = null, code, res, modName = null, 
             state.progressStr = dynamicStatus;
             console.log(`[进程] ${dynamicStatus}`);
         }
+        taskManager.noteMessage(dynamicStatus || newLogMsg);
+        if (metrics) {
+            if (metrics.phase) taskManager.setPhase(metrics.phase, dynamicStatus);
+            taskManager.reportProcessing(metrics);
+        }
         if (state.res && !state.res.writableEnded && !state.res.destroyed) {
             const fullContent = logHistory.join('\n\n') + (dynamicStatus ? `\n\n ${dynamicStatus}` : '');
             state.res.write(JSON.stringify({ type: "msg", content: fullContent }) + '\n');
@@ -178,6 +184,7 @@ const processTask = async (urlFragment, file = null, code, res, modName = null, 
     };
 
     try {
+        taskManager.setPhase('resolve', '解析媒体');
         updateStatus(`🚀 任务开始 (${code})${queueLabel}: ${urlFragment}`);
         if (requestedMod) {
             updateStatus(`🔌 任务指定插件: ${requestedMod}`);
@@ -260,6 +267,7 @@ const processTask = async (urlFragment, file = null, code, res, modName = null, 
         throwIfAborted(state.abortController.signal);
 
         const sourceCount = downloadSources.length;
+        if (downloadSources[0].pageTitle) taskManager.setTitle(downloadSources[0].pageTitle);
         let downloadError = null;
         let downloadCompleted = false;
         for (let sourceIndex = 0; sourceIndex < sourceCount; sourceIndex += 1) {
@@ -295,13 +303,16 @@ const processTask = async (urlFragment, file = null, code, res, modName = null, 
 
                 const isM3U8 = mediaUrl.toLowerCase().includes('.m3u8');
                 state.currentTask = isM3U8 ? 'M3U8下载' : 'MP4下载';
+                taskManager.setPhase('download', state.currentTask);
+                taskManager.reportDownload({ sourceIndex: sourceNumber, sourceCount, attempt: 1 });
                 if (isM3U8) {
                     updateStatus(`📦 M3U8 模式...`);
                     m3u8ResumeDir = await downloadM3U8(
                         mediaUrl,
                         downloadPath,
-                        (p, s, seg, speed, retryMessage) => {
+                        (p, s, seg, speed, retryMessage, metrics) => {
                             const speedText = speed ? ` ${speed}` : '';
+                            if (metrics) taskManager.reportDownload(metrics);
                             updateStatus(retryMessage || null, `📥 下载: ${p}% (${s}) [分片:${seg}]${speedText}`);
                         },
                         state,
@@ -336,6 +347,9 @@ const processTask = async (urlFragment, file = null, code, res, modName = null, 
                                 const speed = downloadSpeed.getSpeed(now);
                                 const speedText = speed > 0 ? ` ${formatSpeed(speed)}` : '';
                                 const currMB = (curr / 1024 / 1024).toFixed(2);
+                                taskManager.reportDownload({ downloadedBytes: curr, totalBytes: total || null,
+                                    bytesPerSecond: speed, percent: total ? Math.min(100, curr / total * 100) : null,
+                                    percentBasis: 'bytes' });
                                 updateStatus(null, `📥 下载: ${p}% (${currMB}/${totalMB}MB)${speedText}`);
                             };
 
@@ -352,6 +366,7 @@ const processTask = async (urlFragment, file = null, code, res, modName = null, 
                             try {
                                 await pipeline(response.data, fs.createWriteStream(downloadPath));
                                 if (curr === 0) throw new Error('MP4 下载结果为空');
+                                renderDownloadStatus();
                             } finally {
                                 clearInterval(speedTimer);
                             }
@@ -364,6 +379,7 @@ const processTask = async (urlFragment, file = null, code, res, modName = null, 
                         signal: state.abortController.signal,
                         maxAttempts: MAX_DOWNLOAD_ATTEMPTS,
                         onRetry: (error, failedAttempt) => {
+                            taskManager.reportDownload({ attempt: failedAttempt + 1 });
                             console.warn(`[Retry] ${sourceLabel} MP4 下载第 ${failedAttempt}/${MAX_DOWNLOAD_ATTEMPTS} 次失败: ${error.message || error}`);
                             updateStatus(
                                 `⚠️ ${sourceCount > 1 ? `${sourceLabel} ` : ''}MP4 下载第 ${failedAttempt} 次失败，准备第 ${failedAttempt + 1} 次重试: ${error.message || error}`,
@@ -381,6 +397,8 @@ const processTask = async (urlFragment, file = null, code, res, modName = null, 
             } catch (error) {
                 if (isAbortError(error) || state.abortController.signal.aborted) throw error;
                 downloadError = error;
+                taskManager.store.publish('tasks', 'task.sourceFailed', { sourceIndex: sourceNumber,
+                    sourceCount, error: error.message || String(error) }, state.taskId);
                 await fs.remove(downloadPath).catch(() => {});
                 if (sourceIndex < sourceCount - 1) {
                     updateStatus(`⚠️ ${sourceLabel}下载失败，切换到线路 ${sourceNumber + 1}/${sourceCount}: ${error.message || error}`);
@@ -394,11 +412,15 @@ const processTask = async (urlFragment, file = null, code, res, modName = null, 
         }
 
         state.currentTask = 'FFmpeg压缩';
+        taskManager.setPhase(compressionProfile.passthrough && !cutRanges.length ? 'output' : 'compress', state.currentTask);
         if (cutRanges.length) {
             updateStatus(`✂️ 压缩时删除片段: ${cutRanges.map(formatCutRange).join(', ')}`);
         }
         updateStatus(null, `📦 压缩中...`);
+        // Unlink the legacy name before writing so retained artifact hard links remain immutable.
+        await fs.remove(outPath);
         await compressVideo(downloadPath, outPath, cutRanges, compressionProfile, state, updateStatus);
+        throwIfAborted(state.abortController?.signal);
         if (m3u8ResumeDir) {
             await fs.remove(m3u8ResumeDir).catch(() => {});
             m3u8ResumeDir = null;
@@ -409,7 +431,22 @@ const processTask = async (urlFragment, file = null, code, res, modName = null, 
         } else {
             updateStatus("✅ 任务完成\n\n");
         }
-        if (!res.writableEnded && !res.destroyed) {
+        const stat = await fs.stat(outPath);
+        if (!stat.size) throw new Error('输出文件为空');
+        const fileId = crypto.randomUUID();
+        const artifactDirectory = path.join(OUT_DIR, 'artifacts', state.taskId, fileId);
+        const artifactPath = path.join(artifactDirectory, fileName);
+        await fs.ensureDir(artifactDirectory);
+        await fs.move(outPath, artifactPath);
+        await fs.link(artifactPath, outPath);
+        throwIfAborted(state.abortController?.signal);
+        taskManager.reportProcessing({ outputBytes: stat.size, percent: 100 });
+        await taskManager.addOutput({ fileId, name: fileName,
+            href: `/dl/artifacts/${state.taskId}/${fileId}/${encodeURIComponent(fileName)}`,
+            bytes: stat.size, modifiedAt: stat.mtime.toISOString(), title: pageTitle, index: itemIndex + 1 });
+        taskManager.finishItem(itemIndex, 'completed');
+        taskManager.setPhase('ready', '服务端成品已就绪');
+        if (res && !res.writableEnded && !res.destroyed) {
             const payload = {
                 type: "url",
                 url: `https://${res.req.headers.host}/dl/${fileName}`
@@ -420,29 +457,27 @@ const processTask = async (urlFragment, file = null, code, res, modName = null, 
     } catch (error) {
         const taskWasStopped = Boolean(state.abortController?.signal.aborted) || isAbortError(error);
         if (taskWasStopped) {
+            taskManager.finishItem(itemIndex, 'cancelled');
             console.log(`[T ${code}] 任务已停止`);
             return false;
         }
+        taskManager.finishItem(itemIndex, 'failed', error.message || String(error));
         if (res && !res.writableEnded && !res.destroyed) {
             res.write(JSON.stringify({ type: "error", error: error.toString() }) + '\n');
         }
         console.error('[Task Error]', error?.stack || error?.message || error);
         return false;
     } finally {
-        if (queueMode) {
-            await taskManager.releaseResources();
-        } else {
-            await taskManager.reset();
-        }
+        await taskManager.releaseResources({ preserveAbort: true, abort: false });
     }
     return true;
 };
 
 const processTaskQueue = async (urls, file = null, code, res, modName = null, options = {}) => {
     const total = urls.length;
-    state.queue = { items: urls, currentIndex: 0 };
+    state.queue = { items: urls.map((item) => typeof item === 'object' ? item.input : item), currentIndex: 0 };
     state.res = res;
-    res.on('close', () => {
+    res?.on('close', () => {
         if (state.res === res) {
             console.log(`[T ${code}] 客户端连接已断开，队列继续执行`);
             state.res = null;
@@ -456,7 +491,7 @@ const processTaskQueue = async (urls, file = null, code, res, modName = null, op
         }
     };
 
-    writeQueueMessage(`📋 队列已创建: ${total} 个任务\n${urls.map((url, i) => `${i + 1}. ${url}`).join('\n')}`);
+    writeQueueMessage(`📋 队列已创建: ${total} 个任务\n${urls.map((url, i) => `${i + 1}. ${typeof url === 'object' ? url.input : url}`).join('\n')}`);
 
     try {
         for (let i = 0; i < total; i++) {
@@ -464,17 +499,19 @@ const processTaskQueue = async (urls, file = null, code, res, modName = null, op
 
             state.queue.currentIndex = i;
             state.currentTask = `队列 ${i + 1}/${total}`;
-            state.progressStr = `等待执行: ${shortenText(urls[i])}`;
-            writeQueueMessage(`📋 队列进度 ${i + 1}/${total}，开始执行: ${urls[i]}`);
+            const item = typeof urls[i] === 'object' ? urls[i] : { input: urls[i] };
+            state.progressStr = `等待执行: ${shortenText(item.input)}`;
+            writeQueueMessage(`📋 队列进度 ${i + 1}/${total}，开始执行: ${item.input}`);
 
             await processTask(
-                urls[i],
-                getQueueFileName(file, i, total),
+                item.input,
+                item.file || getQueueFileName(file, i, total),
                 code,
                 res,
-                modName,
+                item.mod || modName,
                 {
                     ...options,
+                    compressionProfile: item.resolution ? getCompressionProfile(item.resolution) : options.compressionProfile,
                     queueMode: true,
                     index: i,
                     total,
@@ -486,13 +523,51 @@ const processTaskQueue = async (urls, file = null, code, res, modName = null, op
         if (state.isBusy && state.currentCode === code) {
             writeQueueMessage(`✅ 队列完成: ${total} 个任务已处理`);
         }
-    } finally {
-        if (state.currentCode === code) {
-            await taskManager.reset();
-        }
-    }
+    } finally { state.queue = null; }
 };
-    return { processTask, processTaskQueue, forceCleanFiles, getDownloadEntries, buildUiState };
+
+    async function submitTask(body) {
+        const code = body.code == null ? Date.now() % 1000000000 : parseTaskCode(body.code);
+        const files = splitTaskFiles(body.file);
+        const defaultMod = body.mod && body.mod !== 'none' ? sanitizeModName(body.mod) : null;
+        const defaultResolution = getCompressionProfile(body.resolution).id;
+        const values = Array.isArray(body.items) ? body.items : splitTaskUrls(body.url || body.input || '');
+        if (!values.length || values.length > 500) throw new Error('必须提供 1 到 500 个任务输入');
+        const items = values.map((value, index) => {
+            const raw = typeof value === 'string' ? { input: value } : value;
+            if (!raw || typeof raw !== 'object') throw new Error('任务输入无效');
+            const input = String(raw.input || raw.url || '').trim();
+            if (!input || input.length > 8192) throw new Error('任务输入不能为空或过长');
+            const mod = raw.mod && raw.mod !== 'none' ? sanitizeModName(raw.mod) : defaultMod;
+            if (mod && !mods.has(mod)) throw new Error(`未找到插件: ${mod}`);
+            return { input, mod, file: raw.file ? sanitizeTaskFileBase(raw.file) : getQueueFileName(files, index, values.length),
+                resolution: getCompressionProfile(raw.resolution || defaultResolution).id };
+        });
+        const requestKey = body.requestKey == null ? null : String(body.requestKey);
+        if (requestKey && requestKey.length > 128) throw new Error('requestKey 过长');
+        const requestHash = crypto.createHash('sha256').update(JSON.stringify({ code: body.code == null ? null : code, items })).digest('hex');
+        const existing = requestKey && taskManager.store.findRequest(requestKey);
+        if (existing) {
+            if (existing.requestHash !== requestHash) {
+                const error = new Error('相同 requestKey 对应不同任务参数'); error.reason = 'IDEMPOTENCY_CONFLICT'; throw error;
+            }
+            return { accepted: true, taskId: existing.taskId, task: taskManager.store.view(existing) };
+        }
+        const token = taskManager.lock.tryAcquire(code);
+        if (!token) { const error = new Error('服务端正在执行任务或清理文件'); error.reason = 'SERVER_BUSY'; throw error; }
+        const record = taskManager.prepare(token, { items, requestKey, requestHash });
+        const saved = taskManager.store.flush();
+        taskManager.launch(token, async () => {
+            await saved;
+            throwIfAborted(token.abortController.signal);
+            if (items.length > 1) await processTaskQueue(items, null, code, null, null, {});
+            else await processTask(items[0].input, items[0].file, code, null, items[0].mod,
+                { compressionProfile: getCompressionProfile(items[0].resolution), reportCompressionProfile: true });
+        }).catch((error) => console.error('[WS task]', error?.stack || error));
+        await saved;
+        return { accepted: true, taskId: record.taskId, task: taskManager.store.view(record) };
+    }
+    return { processTask, processTaskQueue, submitTask, forceCleanFiles, getDownloadEntries, buildUiState };
 }
 
 module.exports = { createTaskService, formatChinaTime };

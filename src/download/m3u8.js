@@ -442,7 +442,9 @@ async function downloadM3U8(m3u8Url, outputPath, onProgress, serverState, refere
             const speed = downloadSpeed.getSpeed();
             const currMB = (totalBytes / 1024 / 1024).toFixed(2);
             const segProgress = `${downloadedCount}/${totalSegments}`;
-            onProgress(percent, `${currMB}MB`, segProgress, speed > 0 ? formatSpeed(speed) : '', retryMessage);
+            onProgress(percent, `${currMB}MB`, segProgress, speed > 0 ? formatSpeed(speed) : '', retryMessage,
+                { downloadedBytes: totalBytes, totalBytes: null, bytesPerSecond: speed, percent,
+                    percentBasis: 'segments', completedSegments: downloadedCount, totalSegments });
         };
 
         // 分片卡住（无下载进度）时也周期性上报，速度会随时间衰减到 0，而不是停在旧值

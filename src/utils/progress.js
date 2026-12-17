@@ -9,28 +9,15 @@ const SPEED_STALE_MS = 1500;
 /** 停滞时速度指数衰减的半衰期：每 1.2s 速度减半，几秒内归零 */
 const SPEED_DECAY_HALF_LIFE_MS = 1200;
 
-function normalizePercent(percent) {
-    if (percent === undefined || percent === null) return null;
-    const numeric = Number(percent);
-    return Number.isFinite(numeric) ? numeric : null;
-}
-
 function createProgressLimiter() {
-    let lastUpdateTime = 0;
-    let lastPercent = null;
+    let lastUpdateTime = null;
 
-    return ({ force = false, percent = null } = {}) => {
+    return ({ force = false } = {}) => {
         const now = Date.now();
-        const normalizedPercent = normalizePercent(percent);
-        const percentChanged = normalizedPercent !== null && normalizedPercent !== lastPercent;
-
-        if (!force && !percentChanged && now - lastUpdateTime < PROGRESS_UPDATE_INTERVAL_MS) {
+        if (!force && lastUpdateTime !== null && now - lastUpdateTime < PROGRESS_UPDATE_INTERVAL_MS) {
             return false;
         }
 
-        if (normalizedPercent !== null) {
-            lastPercent = normalizedPercent;
-        }
         lastUpdateTime = now;
         return true;
     };

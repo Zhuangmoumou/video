@@ -148,6 +148,7 @@ module.exports = function createApiRouter(deps) {
         serverState.taskLockToken = taskLockToken;
         serverState.isBusy = true;
         serverState.currentCode = taskCode;
+        taskManager.prepare(taskLockToken, { items: taskUrls.map((input) => ({ input, mod: modField, resolution: compressionProfile.id })) });
         res.setTimeout(0); // 禁用超时（长任务）
 
         const reportCompressionProfile = body.resolution != null && String(body.resolution).trim() !== '';
@@ -216,8 +217,7 @@ module.exports = function createApiRouter(deps) {
             }
             : '无任务';
 
-        await killAndReset();
-        const deleted = await forceCleanFiles();
+        const deleted = await taskManager.withCleanup(forceCleanFiles);
         res.json({ type: 'rm', stop: info, del: deleted });
     });
 

@@ -8,6 +8,9 @@ const { createAuthService } = require('./auth');
 const { createTaskManager } = require('./taskManager');
 const { createMediaResolver } = require('./mediaResolver');
 const { createTaskService } = require('./taskService');
+const { createTaskStore } = require('./taskStore');
+const { createCatalogService } = require('./catalogService');
+const { createWsApi } = require('./wsApi');
 const { splitTaskUrls, splitTaskFiles, sanitizeModName } = require('./utils/validation');
 const createAuthRouter = require('./routes/auth');
 const createUiRouter = require('./routes/ui');
@@ -18,13 +21,16 @@ function createApp() {
     const app = express();
     app.disable('x-powered-by');
 
-    const logStore = createLogStore();
+    const store = createTaskStore();
+    const logStore = createLogStore(85, store);
     const restoreConsole = installConsoleCapture(logStore);
     const modLoader = createModLoader();
     const auth = createAuthService();
-    const taskManager = createTaskManager(logStore);
+    const taskManager = createTaskManager(logStore, store);
     const mediaResolver = createMediaResolver({ serverState: taskManager.state, modLoader });
     const taskService = createTaskService({ taskManager, modLoader, logStore, mediaResolver });
+    const catalogService = createCatalogService(modLoader);
+    const wsApi = createWsApi({ auth, taskManager, taskService, catalogService, modLoader, logStore });
 
     app.use((req, res, next) => {
         res.setHeader('X-Frame-Options', 'DENY');
@@ -54,7 +60,8 @@ function createApp() {
     }));
 
     app.use(createAuthRouter(auth));
-    app.use(createUiRouter({ auth, taskManager, taskService, modLoader, logStore }));
+    app.use(createUiRouter({ auth, taskManager, taskService, modLoader, logStore, catalogService }));
+    app.get('/ws', (req, res) => res.status(426).type('text/plain').send('需要 WebSocket Upgrade'));
 
     app.use('/api', createTaskRouter({
         requireUiAuth: auth.requireUiAuth,
@@ -102,7 +109,7 @@ function createApp() {
     }));
 
     modLoader.load();
-    return { app, taskManager, taskService, modLoader, logStore, restoreConsole };
+    return { app, taskManager, taskService, modLoader, logStore, restoreConsole, wsApi };
 }
 
 module.exports = { createApp };

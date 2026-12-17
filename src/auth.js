@@ -64,14 +64,15 @@ const stableDigest = (value) => crypto.createHash('sha256').update(String(value 
 
 const safeTextEqual = (left, right) => crypto.timingSafeEqual(stableDigest(left), stableDigest(right));
 
-const verifyScryptPassword = (password, encodedHash) => {
+const verifyScryptPassword = async (password, encodedHash) => {
     try {
         const [scheme, saltText, hashText] = String(encodedHash || '').split('$');
         if (scheme !== 'scrypt' || !saltText || !hashText) return false;
         const salt = Buffer.from(saltText, 'base64');
         const stored = Buffer.from(hashText, 'base64');
         if (!salt.length || !stored.length) return false;
-        const derived = crypto.scryptSync(String(password ?? ''), salt, stored.length);
+        const derived = await new Promise((resolve, reject) => crypto.scrypt(String(password ?? ''), salt, stored.length,
+            (error, value) => error ? reject(error) : resolve(value)));
         return crypto.timingSafeEqual(derived, stored);
     } catch (e) {
         return false;

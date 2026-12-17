@@ -3,8 +3,9 @@ const path = require('path');
 
 const PROJECT_DIR = path.resolve(__dirname, '..');
 const PORT = Number(process.env.PORT) || 9898;
-const ROOT_DIR = path.join(PROJECT_DIR, 'mp4');
-const OUT_DIR = path.join(ROOT_DIR, 'out');
+const ROOT_DIR = path.resolve(process.env.VIDEO_DOWNLOAD_DIR || path.join(PROJECT_DIR, 'mp4'));
+const OUT_DIR = path.resolve(process.env.VIDEO_OUTPUT_DIR || path.join(ROOT_DIR, 'out'));
+const DATA_DIR = path.resolve(process.env.VIDEO_DATA_DIR || path.join(PROJECT_DIR, 'data'));
 const MOD_DIR = path.join(PROJECT_DIR, 'mod');
 const PUBLIC_DIR = path.join(PROJECT_DIR, 'public');
 const PAGE_DIR = path.join(PROJECT_DIR, 'pages');
@@ -95,7 +96,7 @@ async function getOriginConfig() {
 }
 
 module.exports = {
-    PROJECT_DIR, PORT, ROOT_DIR, OUT_DIR, MOD_DIR, PUBLIC_DIR, PAGE_DIR, CONFIG_FILE,
+    PROJECT_DIR, PORT, ROOT_DIR, OUT_DIR, DATA_DIR, MOD_DIR, PUBLIC_DIR, PAGE_DIR, CONFIG_FILE,
     API_DEFAULT_RESOLUTION, FRONTEND_DEFAULT_RESOLUTION, RESOLUTION_PRESETS,
     getCompressionProfile, getUiResolutionOptions, readRuntimeConfig, getOriginConfig
 };

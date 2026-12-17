@@ -78,11 +78,11 @@ router.post('/', requireBearerAuth, async (req, res) => {
                 queue: queueStatus || undefined
             }
             : "无任务";
-        await killAndReset();
         if (body === 'rm' || body.rm) {
-            const deleted = await forceCleanFiles();
+            const deleted = await taskManager.withCleanup(forceCleanFiles);
             res.write(JSON.stringify({ "type": "rm", "stop": info, "del": deleted }) + '\n');
         } else {
+            await killAndReset();
             res.write(JSON.stringify({ "type": "stop", "stop": info }) + '\n');
         }
         res.end(); return;
@@ -178,6 +178,7 @@ router.post('/', requireBearerAuth, async (req, res) => {
         state.taskLockToken = taskLockToken;
         state.isBusy = true;
         state.currentCode = taskCode;
+        taskManager.prepare(taskLockToken, { items: taskUrls.map((input) => ({ input, mod: modField, resolution: compressionProfile.id })) });
         res.setTimeout(0); // 禁用响应超时，避免长任务中断
         const runTask = async () => {
             try {
