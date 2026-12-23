@@ -1,432 +1,57 @@
 /**
- * mgnacg.com 视频直链解析
+ * mgnacg.com (MIKAN · 动漫) 搜索、分集与视频直链解析插件。
  *
- * 路径格式: {vodId}-{sid}-{nid}
- *   sid 线路:
- *     2 -> 云端线路   (from=2_  -> cloudplay/?url=)
- *     3 -> 船新线路   (from=5_  -> cloudplay/yp2.php?url=)
- *     5 -> Mahoo      (from=6_  -> cloudplay/yp3.php?url=)
- *     4 -> 存储线路   (from=4_  -> cloudplay/ccxl.php?url=)
- *     1 -> 本地线路(已下线)
- *   nid: 集数
+ * 新版站点采用 /api/v1 REST 接口，作品 ID 为 UUID：
+ *   - 搜索: GET /api/v1/anime?q={keyword}&page=1&size={limit}
+ *   - 分集: GET /api/v1/anime/{anime_id}
+ *   - 播放: GET /api/v1/anime/{anime_id}/play/{ep_no}[?source_id={source_id}]
  *
- * 用法:
- *   const { download } = require('./mod/mgnacg');
- *   const url = await download('1619-3-2');
+ * 下载输入支持：
+ *   - {anime_id}-{ep_no}（episodes() 返回的 input，例如 a672bb58-185b-4d42-928d-8bfdc38c5a22-29）
+ *   - {anime_id}/{ep_no} 或 {anime_id}:{ep_no}
+ *   - 以上格式追加 @{source_id}（可选指定线路）
+ *   - https://mgnacg.com/play/{anime_id}/{ep_no}[?source_id={source_id}]
+ * 未指定 source_id 时，meta 结果按线路优先级返回全部可用线路（默认线路优先）。
  */
 
-const crypto = require('crypto');
 const axios = require('axios');
-const { parseSafeObjectLiteral } = require('../src/utils/objectLiteral');
+const { getAxiosProxyConfig } = require('../src/download/mp4');
+const { throwIfAborted, isAbortError, sleep } = require('../src/utils/abort');
 
 const SITE = 'https://mgnacg.com';
-const SEARCH_PATH = '/index.php/ajax/suggest';
+const API_BASE = `${SITE}/api/v1`;
+const SITE_HOSTS = new Set(['mgnacg.com', 'www.mgnacg.com']);
 const DEFAULT_UA =
     'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36';
-const SEARCH_UA =
-    'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0 Safari/537.36';
-const SEARCH_EPISODE_PATTERN = /(?:\/bangumi\/|\/play\/|\/video\/)?(\d+-[1-5]-\d+)(?![\d-])/g;
-
-/** 线路 sid -> 说明（与站点选集中间数字一致） */
-const SID_LINE = {
-    '1': { name: '本地线路（已下线）', from: '1_' },
-    '2': { name: '云端线路', from: '2_' },
-    '3': { name: '船新线路', from: '5_' },
-    '4': { name: '存储线路', from: '4_' },
-    '5': { name: 'Mahoo', from: '6_' },
-};
-
-/**
- * player from 代码 -> 解析接口
- * 与 /static/js/playerconfig.js 保持一致
- */
-const FROM_PARSE = {
-    '2_': 'https://play.mknacg.top:8585/cloudplay/?url=',
-    '5_': 'https://play.mknacg.top:8585/cloudplay/yp2.php?url=',
-    '6_': 'https://play.mknacg.top:8585/cloudplay/yp3.php?url=',
-    '4_': 'https://play.mknacg.top:8585/cloudplay/ccxl.php?url=',
-    '3_': 'https://play.mknacg.top:8585/muiplayer/?url=',
-    '1_': null, // 本地已下线
-};
-
-const AES_SALT = 'Mknacg123321';
+const DEFAULT_LIMIT = 20;
+const MAX_SEARCH_LIMIT = 50;
+const DEFAULT_MAX_EPISODES = 300;
+const MAX_EPISODES = 500;
+const UUID_SOURCE = '[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}';
+const UUID_PATTERN = new RegExp(`^${UUID_SOURCE}$`, 'i');
+const EP_NO_SOURCE = '\\d+(?:\\.\\d+)?';
+const EP_NO_PATTERN = new RegExp(`^${EP_NO_SOURCE}$`);
+const COMPOUND_INPUT_PATTERN = new RegExp(`^(${UUID_SOURCE})[-/:](${EP_NO_SOURCE})$`, 'i');
+const PLAY_PATH_PATTERN = new RegExp(`(?:^|/)play/(${UUID_SOURCE})/(${EP_NO_SOURCE})(?:/|$)`, 'i');
+const ANIME_PATH_PATTERN = new RegExp(`(?:^|/)anime/(${UUID_SOURCE})(?:/|$)`, 'i');
+const LEGACY_EPISODE_PATTERN = /^\d+-\d+-\d+$/;
 
 const http = axios.create({
-    timeout: 30000,
+    timeout: 25000,
     maxRedirects: 5,
     headers: {
         'User-Agent': DEFAULT_UA,
-        Accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
+        Accept: 'application/json,text/plain,*/*',
         'Accept-Language': 'zh-CN,zh;q=0.9,en;q=0.8',
     },
-    validateStatus: (s) => s >= 200 && s < 400,
+    validateStatus: () => true,
 });
 
-function normalizeEpisodeId(input) {
-    if (input == null) throw new Error('episode id 不能为空');
-    let id = String(input).trim();
-    // 允许传入完整路径/URL
-    id = id.replace(/^https?:\/\/[^/]+/i, '');
-    id = id.replace(/^\/?(bangumi\/)?/i, '');
-    id = id.replace(/\/+$/, '');
-    if (!/^\d+-\d+-\d+$/.test(id)) {
-        throw new Error(`非法 episode id: ${input}，期望形如 1619-3-2`);
-    }
-    return id;
+function normalizeSite(site) {
+    return String(site || SITE).trim().replace(/\/+$/, '') || SITE;
 }
 
-function parseEpisodeId(id) {
-    const [vodId, sid, nid] = id.split('-');
-    return { vodId, sid, nid, line: SID_LINE[sid] || null };
-}
-
-/**
- * 从播放页 HTML 提取 player_aaaa
- */
-function extractPlayerAaaa(html) {
-    const m = html.match(/var\s+player_aaaa\s*=\s*(\{[\s\S]*?})\s*;?\s*<\/script>/i);
-    if (!m) throw new Error('页面中未找到 player_aaaa，可能被拦截或页面结构变更');
-    try {
-        return JSON.parse(m[1]);
-    } catch (e) {
-        try {
-            return parseSafeObjectLiteral(m[1]);
-        } catch (e2) {
-            throw new Error('player_aaaa 解析失败: ' + e2.message);
-        }
-    }
-}
-
-function extractPageTitle(html) {
-    if (!html) return null;
-    const og = html.match(/<meta[^>]+property=["']og:title["'][^>]+content=["']([^"']+)["']/i)
-        || html.match(/<meta[^>]+content=["']([^"']+)["'][^>]+property=["']og:title["']/i);
-    if (og && og[1]) return og[1].trim();
-
-    const titleTag = html.match(/<title[^>]*>([\s\S]*?)<\/title>/i);
-    if (titleTag && titleTag[1]) {
-        return titleTag[1].replace(/\s+/g, ' ').trim();
-    }
-    return null;
-}
-
-/**
- * MacCMS encrypt 字段处理
- * encrypt=1: unescape
- * encrypt=2: 站点前端已注释解密，密文原样给解析接口；这里也按「不解密」处理
- */
-function resolvePlayUrl(player) {
-    let url = player.url || '';
-    const enc = String(player.encrypt ?? '');
-    if (enc === '1') {
-        try {
-            url = unescape(url);
-        } catch (_) {}
-    }
-    // enc === '2'：保持原样（URL 编码的 base64 类密文）
-    return url;
-}
-
-/**
- * 从解析页 meta id 还原 AES key 材料
- * charset id: now_9753218604
- * viewport id: now_9zVHFWUESu
- * 按 charset 数字排序后拼接 viewport 对应字符 => key_material
- * md5(key_material + 'Mknacg123321')
- * key = md5[16..32] (utf8), iv = md5[0..16] (utf8)
- */
-function extractMetaKeyParts(html) {
-    const charset =
-        html.match(/<meta[^>]*charset=["']?UTF-8["']?[^>]*\sid=["']now_([^"']+)["']/i) ||
-        html.match(/<meta[^>]*\sid=["']now_([^"']+)["'][^>]*charset=["']?UTF-8["']/i);
-    const viewport =
-        html.match(/<meta[^>]*name=["']viewport["'][^>]*\sid=["']now_([^"']+)["']/i) ||
-        html.match(/<meta[^>]*\sid=["']now_([^"']+)["'][^>]*name=["']viewport["']/i);
-
-    if (!charset || !viewport) {
-        throw new Error('解析页缺少 charset/viewport meta id，无法生成 AES 密钥');
-    }
-
-    const charsetId = charset[1];
-    const viewportId = viewport[1];
-    if (charsetId.length !== viewportId.length) {
-        throw new Error(`meta id 长度不一致: charset=${charsetId.length}, viewport=${viewportId.length}`);
-    }
-
-    const pairs = [];
-    for (let i = 0; i < charsetId.length; i++) {
-        pairs.push({ id: charsetId[i], text: viewportId[i] });
-    }
-    pairs.sort((a, b) => Number(a.id) - Number(b.id));
-    return pairs.map((p) => p.text).join('');
-}
-
-function extractConfigCipher(html) {
-    // var config = { "url": "...", ... }
-    const m =
-        html.match(/"url"\s*:\s*"([A-Za-z0-9+/=]{16,})"/) ||
-        html.match(/url\s*:\s*["']([A-Za-z0-9+/=]{16,})["']/);
-    if (!m) throw new Error('解析页未找到 AES 密文 url 字段');
-    return m[1];
-}
-
-function aesDecryptPlayUrl(cipherB64, keyMaterial) {
-    const md5 = crypto.createHash('md5').update(keyMaterial + AES_SALT, 'utf8').digest('hex');
-    const key = Buffer.from(md5.substring(16), 'utf8'); // 16 bytes
-    const iv = Buffer.from(md5.substring(0, 16), 'utf8');
-    const decipher = crypto.createDecipheriv('aes-128-cbc', key, iv);
-    const plain = Buffer.concat([
-        decipher.update(Buffer.from(cipherB64, 'base64')),
-        decipher.final(),
-    ]).toString('utf8');
-    return plain.trim();
-}
-
-function pickParseBase(player, sid) {
-    const from = player.from || '';
-    const mappedFrom = FROM_PARSE[from] !== undefined ? from : SID_LINE[sid]?.from;
-
-    if (mappedFrom && FROM_PARSE[mappedFrom]) {
-        return FROM_PARSE[mappedFrom];
-    }
-    if (FROM_PARSE[from] === null) {
-        throw new Error(`线路 ${from} 已下线或不可用`);
-    }
-    throw new Error(`未知线路 sid=${sid} from=${from}，请更新线路映射`);
-}
-
-/**
- * 解析并返回原始下载链接（不跟随 302）
- * @param {string} episodeId 如 '1619-3-2' / 'bangumi/1619-3-2' / 完整 URL
- * @param {object} [options]
- * @param {string} [options.site] 站点根，默认 https://mgnacg.com
- * @param {boolean} [options.meta] 为 true 时返回详情对象，否则只返回 url 字符串
- * @param {AbortSignal} [options.signal] 任务中止信号（主程序 stop 时传入）
- * @returns {Promise<string|object>}
- */
-async function download(episodeId, options = {}) {
-    const id = normalizeEpisodeId(episodeId);
-    const info = parseEpisodeId(id);
-    const site = (options.site || SITE).replace(/\/+$/, '');
-    const pageUrl = `${site}/bangumi/${id}`;
-    const signal = options.signal;
-    if (signal?.aborted) {
-        const err = new Error('任务被中止');
-        err.name = 'AbortError';
-        throw err;
-    }
-
-    // 1) 拉播放页
-    const pageRes = await http.get(pageUrl, {
-        signal,
-        headers: { Referer: site + '/' },
-    });
-    const pageHtml = typeof pageRes.data === 'string' ? pageRes.data : String(pageRes.data);
-    const pageTitle = extractPageTitle(pageHtml);
-    const player = extractPlayerAaaa(pageHtml);
-    const playUrl = resolvePlayUrl(player);
-    if (!playUrl) throw new Error('player_aaaa.url 为空');
-
-    const parseBase = pickParseBase(player, info.sid);
-    const parseUrl = parseBase + playUrl;
-
-    // 2) 拉线路解析页
-    const parseRes = await http.get(parseUrl, {
-        signal,
-        headers: {
-            Referer: pageUrl,
-            Origin: site,
-        },
-    });
-    const parseHtml = typeof parseRes.data === 'string' ? parseRes.data : String(parseRes.data);
-
-    // 3) AES 解密真实直链
-    const keyMaterial = extractMetaKeyParts(parseHtml);
-    const cipher = extractConfigCipher(parseHtml);
-    const mediaUrl = aesDecryptPlayUrl(cipher, keyMaterial);
-
-    if (!/^https?:\/\//i.test(mediaUrl)) {
-        throw new Error('解密结果不是合法 URL: ' + mediaUrl.slice(0, 120));
-    }
-
-    if (options.meta) {
-        return {
-            episodeId: id,
-            vodId: info.vodId,
-            sid: info.sid,
-            nid: info.nid,
-            lineName: info.line?.name || player.from,
-            from: player.from,
-            pageUrl,
-            pageTitle,
-            parseUrl,
-            url: mediaUrl,
-            player,
-        };
-    }
-    return mediaUrl;
-}
-
-async function search(keyword, options = {}) {
-    const query = String(keyword || '').trim();
-    if (!query) throw new Error('搜索关键词不能为空');
-    const limit = normalizeSearchLimit(options.limit, 20, 50);
-    const { response, data: payload } = await fetchWithTimeout(`${SITE}${SEARCH_PATH}?${new URLSearchParams({ wd: query, limit: '200', mid: '1' })}`, {
-        signal: options.signal,
-        headers: {
-            'User-Agent': SEARCH_UA,
-            Accept: 'application/json,text/plain,*/*',
-            'Accept-Language': 'zh-CN,zh;q=0.9',
-            Referer: `${SITE}/`,
-        },
-    }, 15000, 'json');
-    if (!response.ok) {
-        const detail = typeof payload === 'string' ? `: ${payload.replace(/\s+/g, ' ').slice(0, 160)}` : '';
-        throw new Error(`HTTP ${response.status} ${response.statusText}${detail}`);
-    }
-    if (typeof payload === 'string') {
-        try {
-            payload = JSON.parse(payload);
-        } catch (error) {
-            throw new Error(`HTTP ${response.status} 搜索接口未返回有效 JSON: ${payload.replace(/\s+/g, ' ').slice(0, 160)}`);
-        }
-    }
-    if (Number(payload?.code) !== 1) throw new Error(payload?.msg || 'mgnacg 搜索接口返回异常');
-
-    const results = [];
-    const seen = new Set();
-    for (const item of Array.isArray(payload.list) ? payload.list : []) {
-        const id = String(item?.id ?? '').trim();
-        const title = cleanSearchText(item?.name);
-        if (!/^\d+$/.test(id) || !title || seen.has(id)) continue;
-        seen.add(id);
-        results.push({
-            id,
-            title,
-            url: `${SITE}/media/${id}/`,
-            status: searchStatus(item),
-            episodeCount: searchEpisodeCount(item),
-        });
-        if (results.length >= limit) break;
-    }
-
-    return results;
-}
-
-async function episodes(input, options = {}) {
-    const maxEpisodes = normalizeSearchLimit(options.maxEpisodes, 300, 500);
-    const value = input && typeof input === 'object' ? input : { id: input };
-    const rawId = value.id ?? value.videoId ?? value.seriesId ?? value.url;
-    let vodId = String(rawId ?? '').trim();
-    const urlMatch = vodId.match(/\/media\/(\d+)(?:\/|$)/i);
-    if (urlMatch) vodId = urlMatch[1];
-    if (!/^\d+$/.test(vodId)) throw new Error(`非法 mgnacg 作品编号: ${rawId}`);
-
-    const series = {
-        id: vodId,
-        title: cleanSearchText(value.title),
-        url: `${SITE}/media/${vodId}/`,
-        status: cleanSearchText(value.status) || '未知',
-        episodeCount: value.episodeCount != null && Number.isFinite(Number(value.episodeCount))
-            ? Number(value.episodeCount)
-            : null,
-    };
-    const detail = await fetchSeriesDetails(series, options.signal);
-    return {
-        id: series.id,
-        title: series.title || detail.title || series.id,
-        url: series.url,
-        status: series.status,
-        episodeCount: detail.episodeCount ?? series.episodeCount ?? 0,
-        episodes: detail.episodes.slice(0, maxEpisodes),
-        truncated: detail.episodes.length > maxEpisodes,
-    };
-}
-
-async function fetchSeriesDetails(series, signal) {
-    const { response, data: html } = await fetchWithTimeout(series.url, {
-        signal,
-        headers: {
-            'User-Agent': DEFAULT_UA,
-            Accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
-            'Accept-Language': 'zh-CN,zh;q=0.9',
-            Referer: `${SITE}/`,
-        },
-    }, 15000, 'text');
-    if (!response.ok) throw new Error(`HTTP ${response.status} ${response.statusText}`);
-    const normalizedHtml = html.replace(/\\\//g, '/').replace(/\\u002f/gi, '/');
-    const episodeEntries = parseSeriesEpisodeIds(normalizedHtml, series.id);
-    const episodeCount = new Set(episodeEntries.map((episode) => episode.nid)).size;
-    const titleMatch = normalizedHtml.match(/<title[^>]*>([\s\S]*?)<\/title>/i);
-    return {
-        title: titleMatch ? cleanSearchText(titleMatch[1].replace(/<[^>]*>/g, '')) : null,
-        episodeCount: episodeCount || series.episodeCount || countEpisodesInText(series.status),
-        episodes: episodeEntries.map((episode) => ({
-            id: episode.id,
-            input: episode.id,
-            title: episode.title || `第${episode.nid}集`,
-            url: `${SITE}/bangumi/${episode.id}`,
-            sid: episode.sid,
-            nid: Number(episode.nid),
-            lineName: SID_LINE[episode.sid]?.name || null,
-        })),
-    };
-}
-
-function parseSeriesEpisodeIds(html, vodId) {
-    const source = String(html || '').replace(/&amp;/gi, '&');
-    const anchorTitles = new Map();
-    const anchorPattern = /<a\b([^>]*?)href\s*=\s*(["'])([\s\S]*?)\2[^>]*>([\s\S]*?)<\/a>/gi;
-    let anchor;
-    while ((anchor = anchorPattern.exec(source))) {
-        const found = parseSearchEpisodeIds(`${anchor[1]} ${anchor[3]}`)
-            .find((episode) => episode.vodId === String(vodId));
-        if (found) anchorTitles.set(found.id, cleanSearchText(anchor[4].replace(/<[^>]*>/g, '')));
-    }
-
-    const seen = new Set();
-    return parseSearchEpisodeIds(source)
-        .filter((episode) => episode.vodId === String(vodId)
-            && episode.sid !== '1'
-            && !seen.has(episode.id)
-            && seen.add(episode.id))
-        .map((episode) => ({ ...episode, title: anchorTitles.get(episode.id) || '' }))
-        .sort((a, b) => Number(a.sid) - Number(b.sid) || Number(a.nid) - Number(b.nid));
-}
-
-function parseSearchEpisodeIds(value) {
-    const episodes = [];
-    SEARCH_EPISODE_PATTERN.lastIndex = 0;
-    let match;
-    while ((match = SEARCH_EPISODE_PATTERN.exec(String(value || '')))) {
-        const id = match[1];
-        const [vodId, sid, nid] = id.split('-');
-        episodes.push({ id, vodId, sid, nid });
-    }
-    return episodes;
-}
-
-function searchStatus(item) {
-    const status = [item?.remarks, item?.remark, item?.vod_remarks, item?.updateStatus, item?.statusText, item?.stateText]
-        .find((value) => value != null && String(value).trim());
-    return cleanSearchText(status) || '未知';
-}
-
-function searchEpisodeCount(item) {
-    for (const value of [item?.episodeCount, item?.totalEpisodes, item?.vod_total, item?.total]) {
-        if (value == null || value === '') continue;
-        const count = Number(value);
-        if (Number.isFinite(count) && count >= 0) return count;
-    }
-    return countEpisodesInText(searchStatus(item));
-}
-
-function countEpisodesInText(value) {
-    const match = String(value || '').match(/(?:第\s*)?(\d+(?:\.\d+)?)\s*集/);
-    return match ? Number(match[1]) : null;
-}
-
-function cleanSearchText(value) {
+function cleanText(value) {
     const entities = { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'", nbsp: ' ' };
     return String(value ?? '')
         .replace(/<[^>]*>/g, '')
@@ -440,58 +65,562 @@ function cleanSearchText(value) {
         .trim();
 }
 
-function normalizeSearchLimit(value, fallback, max) {
-    if (value == null) return fallback;
-    const limit = Number(value);
-    if (!Number.isInteger(limit) || limit < 1) throw new Error('limit 必须是正整数');
-    return Math.min(limit, max);
+function summarizeTextPayload(text) {
+    const trimmed = String(text || '').trim();
+    if (!trimmed) return '';
+    if (/<(?:!doctype|html|head|body)\b/i.test(trimmed)) {
+        const titleMatch = trimmed.match(/<title[^>]*>([\s\S]*?)<\/title>/i);
+        const title = titleMatch ? cleanText(titleMatch[1]) : '';
+        if (title) return title.slice(0, 160);
+    }
+    return cleanText(trimmed).slice(0, 160);
 }
 
-async function fetchWithTimeout(url, options = {}, timeoutMs = 15000, readAs = null) {
-    const controller = new AbortController();
-    const parentSignal = options.signal;
-    const abort = () => controller.abort(parentSignal.reason);
-    if (parentSignal?.aborted) abort();
-    else parentSignal?.addEventListener('abort', abort, { once: true });
-    const timer = setTimeout(() => controller.abort(new Error('请求超时')), timeoutMs);
-    try {
-        const response = await fetch(url, { ...options, signal: controller.signal });
-        if (readAs === 'json') {
-            const text = await response.text();
-            if (!response.ok) return { response, data: text };
-            try {
-                return { response, data: JSON.parse(text) };
-            } catch (error) {
-                return { response, data: text };
-            }
+function extractApiErrorDetail(payload) {
+    if (typeof payload === 'string') return summarizeTextPayload(payload);
+    if (!payload || typeof payload !== 'object') return '';
+    if (typeof payload.detail === 'string') return payload.detail.trim();
+    if (Array.isArray(payload.detail)) {
+        const shortQuery = payload.detail.find(
+            (item) => item?.type === 'string_too_short'
+                && Array.isArray(item?.loc)
+                && item.loc.includes('q'),
+        );
+        if (shortQuery) {
+            const min = Number(shortQuery?.ctx?.min_length) || 2;
+            return `搜索关键词至少需要 ${min} 个字符`;
         }
-        if (readAs === 'text') return { response, data: await response.text() };
-        return { response };
-    } finally {
-        clearTimeout(timer);
-        parentSignal?.removeEventListener('abort', abort);
+        return payload.detail
+            .map((item) => item?.msg || item?.message || (typeof item === 'string' ? item : ''))
+            .filter(Boolean)
+            .join('; ');
     }
+    return String(payload.message || payload.msg || payload.error || '').trim();
+}
+
+function responseError(response) {
+    const detail = extractApiErrorDetail(response.data);
+    const error = new Error(
+        `mgnacg API HTTP ${response.status}${detail ? `：${detail}` : ` ${response.statusText || ''}`}`.trim(),
+    );
+    error.status = response.status;
+    error.retryAfter = response.headers?.['retry-after'];
+    return error;
+}
+
+function isRetryable(error) {
+    return error?.status === 429 || [502, 503, 504].includes(error?.status) || !error?.status;
+}
+
+function retryDelay(error, attempt) {
+    const retryAfter = Number(error?.retryAfter);
+    if (Number.isFinite(retryAfter) && retryAfter > 0) {
+        return Math.min(30000, Math.max(500, retryAfter * 1000));
+    }
+    return 400 * (attempt + 1);
+}
+
+async function apiRequest(path, { site, params, signal, retries = 2 } = {}) {
+    const baseSite = normalizeSite(site);
+    const url = `${baseSite}/api/v1${path.startsWith('/') ? path : `/${path}`}`;
+    let lastError;
+
+    for (let attempt = 0; attempt <= retries; attempt += 1) {
+        throwIfAborted(signal);
+        try {
+            const response = await http.request({
+                method: 'get',
+                url,
+                params,
+                signal,
+                proxy: getAxiosProxyConfig(),
+                headers: { Referer: `${baseSite}/` },
+            });
+            if (response.status < 200 || response.status >= 300) {
+                throw responseError(response);
+            }
+            let data = response.data;
+            if (typeof data === 'string') {
+                try {
+                    data = JSON.parse(data);
+                } catch (_) {
+                    const summary = summarizeTextPayload(data);
+                    const error = new Error(
+                        `mgnacg 接口未返回有效 JSON${summary ? `：${summary}` : ''}`,
+                    );
+                    error.status = response.status;
+                    throw error;
+                }
+            }
+            if (!data || typeof data !== 'object') {
+                const error = new Error('mgnacg 接口返回格式无效');
+                error.status = response.status;
+                throw error;
+            }
+            return { response, data };
+        } catch (error) {
+            if (isAbortError(error, signal)) throw error;
+            lastError = error;
+            if (attempt >= retries || !isRetryable(error)) throw error;
+            await sleep(retryDelay(error, attempt), signal);
+        }
+    }
+
+    throw lastError || new Error(`mgnacg 请求失败: ${path}`);
+}
+
+function normalizeLimit(value, fallback, maximum, name = 'limit') {
+    if (value == null) return fallback;
+    const limit = Number(value);
+    if (!Number.isInteger(limit) || limit < 1) {
+        throw new Error(`${name} 必须是正整数`);
+    }
+    return Math.min(limit, maximum);
+}
+
+function positiveNumber(value) {
+    const number = Number(value);
+    return Number.isFinite(number) && number > 0 ? number : null;
+}
+
+function formatEpisodeNumber(value) {
+    const number = Number(value);
+    if (!Number.isFinite(number)) return String(value ?? '').trim();
+    return String(number);
+}
+
+function escapeRegExp(text) {
+    return String(text).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+function formatAnimeStatus(anime) {
+    const status = String(anime?.status || '').trim().toLowerCase();
+    const current = positiveNumber(anime?.current_episodes);
+    const total = positiveNumber(anime?.total_episodes);
+    if (status === 'upcoming') return '即将开播';
+    if (status === 'finished') return '已完结';
+    if (current != null) return `更新至${formatEpisodeNumber(current)}集`;
+    if (status === 'airing' || status === 'ongoing') return '连载中';
+    if (total != null) return `共${formatEpisodeNumber(total)}集`;
+    return '未知';
+}
+
+function resolveEpisodeCount(anime) {
+    const status = String(anime?.status || '').trim().toLowerCase();
+    const current = positiveNumber(anime?.current_episodes);
+    const total = positiveNumber(anime?.total_episodes);
+    // 新版站点对续季番剧（如第 29~38 集）会将 current_episodes 记为最大集号，而 total_episodes 才是本季总集数。
+    if (status === 'finished') return total ?? current;
+    return current ?? total;
+}
+
+function normalizeSearchResult(anime, site) {
+    const id = String(anime?.id ?? '').trim();
+    const title = cleanText(anime?.title);
+    if (!UUID_PATTERN.test(id) || !title) return null;
+
+    const currentEpisodes = positiveNumber(anime.current_episodes);
+    const totalEpisodes = positiveNumber(anime.total_episodes);
+    const score = anime.rating_avg == null ? null : Number(anime.rating_avg);
+    const aliases = Array.isArray(anime.alt_titles)
+        ? anime.alt_titles.map(cleanText).filter(Boolean)
+        : [];
+
+    return {
+        id,
+        title,
+        url: `${site}/anime/${id}`,
+        status: formatAnimeStatus(anime),
+        episodeCount: resolveEpisodeCount(anime),
+        currentEpisodes,
+        totalEpisodes,
+        releaseYear: positiveNumber(anime.release_year),
+        score: Number.isFinite(score) ? score : null,
+        coverUrl: cleanText(anime.cover_url),
+        aliases,
+    };
+}
+
+async function search(keyword, options = {}) {
+    const query = String(keyword || '').trim();
+    if (!query) throw new Error('搜索关键词不能为空');
+    if (query.length < 2) {
+        throw new Error('mgnacg 搜索关键词至少需要 2 个字符');
+    }
+    const site = normalizeSite(options.site);
+    const limit = normalizeLimit(options.limit, DEFAULT_LIMIT, MAX_SEARCH_LIMIT, 'limit');
+    const { data: payload } = await apiRequest('/anime', {
+        site,
+        signal: options.signal,
+        params: {
+            q: query,
+            page: 1,
+            size: limit,
+        },
+    });
+    if (!Array.isArray(payload.items)) {
+        throw new Error('mgnacg 搜索接口返回格式无效');
+    }
+
+    const results = [];
+    const seen = new Set();
+    for (const item of payload.items) {
+        const normalized = normalizeSearchResult(item, site);
+        if (!normalized || seen.has(normalized.id)) continue;
+        seen.add(normalized.id);
+        results.push(normalized);
+        if (results.length >= limit) break;
+    }
+    return results;
+}
+
+function parseAnimeReference(input) {
+    const series = input && typeof input === 'object' ? input : { id: input };
+    const rawValue = series.id ?? series.animeId ?? series.seriesId ?? series.videoId ?? series.url;
+    const raw = String(rawValue ?? '').trim();
+    if (!raw) throw new Error('mgnacg 作品编号不能为空');
+
+    let path = raw;
+    if (/^https?:\/\//i.test(raw)) {
+        let url;
+        try {
+            url = new URL(raw);
+        } catch (_) {
+            throw new Error(`非法 mgnacg URL: ${raw}`);
+        }
+        if (!SITE_HOSTS.has(url.hostname.toLowerCase())) {
+            throw new Error(`mgnacg URL 域名不受支持: ${url.hostname}`);
+        }
+        path = url.pathname;
+    }
+
+    if (UUID_PATTERN.test(path)) {
+        return { ...series, animeId: path };
+    }
+    const animeMatch = path.match(ANIME_PATH_PATTERN) || path.match(PLAY_PATH_PATTERN);
+    if (animeMatch) {
+        return { ...series, animeId: animeMatch[1] };
+    }
+    if (/^\d+$/.test(path) || /\/(?:media|bangumi)\/\d+/i.test(path)) {
+        throw new Error(`mgnacg.com 已改版，旧版作品编号 ${raw} 已停用，请重新搜索获取新编号`);
+    }
+    throw new Error(`非法 mgnacg 作品编号: ${raw}`);
+}
+
+function getChinaDateString(now = new Date()) {
+    const shifted = new Date(now.getTime() + 8 * 60 * 60 * 1000);
+    const pad = (n) => String(n).padStart(2, '0');
+    return `${shifted.getUTCFullYear()}-${pad(shifted.getUTCMonth() + 1)}-${pad(shifted.getUTCDate())}`;
+}
+
+function filterAiredEpisodes(list, now = new Date()) {
+    const today = getChinaDateString(now);
+    return list.filter((episode) => {
+        if (!episode?.air_date) return true;
+        const airDate = String(episode.air_date).slice(0, 10);
+        return !/^\d{4}-\d{2}-\d{2}$/.test(airDate) || airDate <= today;
+    });
+}
+
+async function episodes(input, options = {}) {
+    const series = parseAnimeReference(input);
+    const animeId = series.animeId;
+    const site = normalizeSite(options.site);
+    const maxEpisodes = normalizeLimit(
+        options.maxEpisodes,
+        DEFAULT_MAX_EPISODES,
+        MAX_EPISODES,
+        'maxEpisodes',
+    );
+    const { data: detail } = await apiRequest(`/anime/${animeId}`, {
+        site,
+        signal: options.signal,
+    });
+    const rawEpisodes = Array.isArray(detail.episodes) ? detail.episodes : [];
+    const airedEpisodes = filterAiredEpisodes(rawEpisodes);
+    const sorted = airedEpisodes
+        .filter((episode) => positiveNumber(episode?.ep_no) != null)
+        .slice()
+        .sort((a, b) => Number(a.ep_no) - Number(b.ep_no));
+
+    const allEpisodes = sorted.map((episode) => {
+        const epNoNumber = Number(episode.ep_no);
+        const order = formatEpisodeNumber(epNoNumber);
+        const rawTitle = cleanText(episode.title);
+        const hasPrefix = rawTitle
+            && new RegExp(`^第\\s*${escapeRegExp(order)}\\s*[集话話]`).test(rawTitle);
+        const title = rawTitle
+            ? (hasPrefix ? rawTitle : `第${order}集 ${rawTitle}`)
+            : `第${order}集`;
+        const inputCode = `${animeId}-${order}`;
+        return {
+            id: inputCode,
+            input: inputCode,
+            animeId,
+            episodeId: episode.id || null,
+            epNo: epNoNumber,
+            order,
+            title,
+            airDate: episode.air_date || null,
+            durationSeconds: positiveNumber(episode.duration),
+            url: `${site}/play/${animeId}/${encodeURIComponent(order)}`,
+        };
+    });
+
+    const sliced = allEpisodes.slice(0, maxEpisodes);
+    const status = formatAnimeStatus(detail);
+    return {
+        id: animeId,
+        animeId,
+        title: cleanText(detail.title) || cleanText(series.title) || animeId,
+        url: `${site}/anime/${animeId}`,
+        status: status !== '未知' ? status : (cleanText(series.status) || '未知'),
+        episodeCount: allEpisodes.length || resolveEpisodeCount(detail) || 0,
+        episodes: sliced,
+        truncated: allEpisodes.length > sliced.length,
+    };
+}
+
+function parseDownloadInput(input) {
+    const raw = String(input ?? '').trim();
+    if (!raw) throw new Error('mgnacg 下载编号不能为空');
+
+    let animeId = null;
+    let epNoText = null;
+    let sourceId = null;
+
+    if (/^https?:\/\//i.test(raw) || raw.startsWith('/')) {
+        let url;
+        try {
+            url = new URL(raw, SITE);
+        } catch (_) {
+            throw new Error(`非法 mgnacg 播放页 URL: ${raw}`);
+        }
+        if (/^https?:\/\//i.test(raw) && !SITE_HOSTS.has(url.hostname.toLowerCase())) {
+            throw new Error(`mgnacg URL 域名不受支持: ${url.hostname}`);
+        }
+        const match = url.pathname.match(PLAY_PATH_PATTERN);
+        if (!match) {
+            if (/\/bangumi\/\d+-\d+-\d+/i.test(url.pathname)) {
+                throw new Error(`mgnacg.com 已改版，旧版播放页 ${raw} 已停用，请重新搜索获取新编号`);
+            }
+            throw new Error(`无法从 mgnacg 播放页提取番剧和集数编号: ${raw}`);
+        }
+        animeId = match[1];
+        epNoText = match[2];
+        const querySource = String(url.searchParams.get('source_id') || '').trim();
+        if (querySource) sourceId = querySource;
+    } else {
+        let text = raw;
+        const atIndex = text.lastIndexOf('@');
+        if (atIndex > 0) {
+            sourceId = text.slice(atIndex + 1).trim() || null;
+            text = text.slice(0, atIndex).trim();
+        }
+        const playMatch = text.match(PLAY_PATH_PATTERN);
+        const compoundMatch = text.match(COMPOUND_INPUT_PATTERN);
+        if (playMatch) {
+            animeId = playMatch[1];
+            epNoText = playMatch[2];
+        } else if (compoundMatch) {
+            animeId = compoundMatch[1];
+            epNoText = compoundMatch[2];
+        } else if (LEGACY_EPISODE_PATTERN.test(text) || /^bangumi\/\d+-\d+-\d+$/i.test(text)) {
+            throw new Error(`mgnacg.com 已改版，旧版编号 ${raw} 已停用，请重新搜索获取新的分集编号`);
+        } else {
+            throw new Error(`非法 mgnacg 下载编号: ${raw}，期望 {anime_id}-{ep_no} 或播放页 URL`);
+        }
+    }
+
+    if (!UUID_PATTERN.test(animeId) || !EP_NO_PATTERN.test(epNoText)) {
+        throw new Error(`非法 mgnacg 下载编号: ${raw}`);
+    }
+    const epNo = Number(epNoText);
+    if (!Number.isFinite(epNo) || epNo <= 0) {
+        throw new Error(`非法 mgnacg 集数编号: ${epNoText}`);
+    }
+    return { animeId, epNo, epNoText: formatEpisodeNumber(epNo), sourceId };
+}
+
+function normalizeMediaUrl(value) {
+    const text = String(value || '').trim();
+    if (!text) return null;
+    try {
+        const url = new URL(text);
+        if (url.protocol !== 'http:' && url.protocol !== 'https:') return null;
+        const host = url.hostname.toLowerCase();
+        // 过滤后端未配置的占位域名（如 http://change-me/...）
+        if (!host || !host.includes('.') || host === 'localhost') return null;
+        return url.href;
+    } catch (_) {
+        return null;
+    }
+}
+
+function buildSourceEntry(source, mediaUrl, pageTitle) {
+    const isHls = /\.m3u8(?:[?#]|$)/i.test(mediaUrl);
+    return {
+        url: mediaUrl,
+        pageTitle,
+        sourceId: source?.id || null,
+        sourceName: source?.name || null,
+        isDefault: Boolean(source?.is_default),
+        hls: isHls,
+    };
+}
+
+/**
+ * 解析并返回下载直链（不跟随 302）。
+ * 注意：新版 mgnacg.com 全站采用 no-referrer，部分线路携带 Referer 会返回 403，
+ * 因此返回值中不提供 pageUrl/referer 字段，由下载器裸连直链。
+ */
+async function download(episodeId, options = {}) {
+    const parsed = parseDownloadInput(episodeId);
+    const site = normalizeSite(options.site);
+    const signal = options.signal;
+    throwIfAborted(signal);
+
+    const playEndpoint = `/anime/${parsed.animeId}/play/${encodeURIComponent(parsed.epNoText)}`;
+    const playPageUrl = `${site}/play/${parsed.animeId}/${encodeURIComponent(parsed.epNoText)}`;
+
+    // 如果用户传入的是非 UUID 的线路名称，需要先查一次列表映射出对应 source_id
+    const explicitSourceUuid = parsed.sourceId && UUID_PATTERN.test(parsed.sourceId) ? parsed.sourceId : null;
+    const { data: initialPayload } = await apiRequest(playEndpoint, {
+        site,
+        signal,
+        params: explicitSourceUuid ? { source_id: explicitSourceUuid } : undefined,
+    });
+
+    const episode = initialPayload.episode || null;
+    const rawSources = Array.isArray(initialPayload.sources) ? initialPayload.sources.filter(Boolean) : [];
+    const epTitle = cleanText(episode?.title);
+    const pageTitle = epTitle ? `第${parsed.epNoText}集 ${epTitle}` : `第${parsed.epNoText}集`;
+
+    if (parsed.sourceId) {
+        let targetSource = rawSources.find(
+            (src) => src.id === parsed.sourceId || src.name === parsed.sourceId,
+        );
+        let payload = initialPayload;
+        if (targetSource && !normalizeMediaUrl(targetSource.url) && targetSource.id !== explicitSourceUuid) {
+            const res = await apiRequest(playEndpoint, {
+                site,
+                signal,
+                params: { source_id: targetSource.id },
+            });
+            payload = res.data;
+            const updatedSources = Array.isArray(payload.sources) ? payload.sources : [];
+            targetSource = updatedSources.find((src) => src.id === targetSource.id) || targetSource;
+        }
+        const mediaUrl = normalizeMediaUrl(targetSource?.url)
+            || (explicitSourceUuid ? normalizeMediaUrl(payload.default_url) : null);
+        if (!mediaUrl) {
+            throw new Error(`mgnacg 播放接口未返回线路 ${parsed.sourceId} 的有效直链`);
+        }
+        const entry = buildSourceEntry(targetSource || { id: parsed.sourceId }, mediaUrl, pageTitle);
+        if (!options.meta) return entry.url;
+        return {
+            urls: [entry],
+            url: entry.url,
+            pageTitle,
+            playPageUrl,
+            animeId: parsed.animeId,
+            epNo: parsed.epNo,
+            episodeId: episode?.id || null,
+            sourceId: entry.sourceId,
+            sourceName: entry.sourceName,
+            hls: entry.hls,
+            sources: rawSources,
+        };
+    }
+
+    // 未指定线路时：按默认线路优先，并发获取其余线路签名链接作为备用线路
+    const orderedRaw = rawSources.slice().sort((a, b) => Number(Boolean(b.is_default)) - Number(Boolean(a.is_default)));
+    const resolvedById = new Map();
+    const pendingSources = [];
+
+    for (const src of orderedRaw) {
+        const directUrl = normalizeMediaUrl(src.url);
+        if (directUrl) {
+            resolvedById.set(src.id, directUrl);
+        } else if (src.id && src.url == null) {
+            pendingSources.push(src);
+        }
+    }
+
+    if (pendingSources.length > 0) {
+        await Promise.all(pendingSources.map(async (src) => {
+            try {
+                const { data } = await apiRequest(playEndpoint, {
+                    site,
+                    signal,
+                    retries: 1,
+                    params: { source_id: src.id },
+                });
+                const matched = Array.isArray(data.sources)
+                    ? data.sources.find((item) => item?.id === src.id)
+                    : null;
+                const url = normalizeMediaUrl(matched?.url);
+                if (url) resolvedById.set(src.id, url);
+            } catch (error) {
+                if (isAbortError(error, signal)) throw error;
+            }
+        }));
+    }
+
+    const usableSources = [];
+    const seenUrls = new Set();
+    for (const src of orderedRaw) {
+        const mediaUrl = resolvedById.get(src.id);
+        if (!mediaUrl || seenUrls.has(mediaUrl)) continue;
+        seenUrls.add(mediaUrl);
+        usableSources.push(buildSourceEntry(src, mediaUrl, pageTitle));
+    }
+
+    const fallbackUrl = normalizeMediaUrl(initialPayload.default_url);
+    if (fallbackUrl && !seenUrls.has(fallbackUrl)) {
+        seenUrls.add(fallbackUrl);
+        usableSources.push(buildSourceEntry(null, fallbackUrl, pageTitle));
+    }
+
+    if (usableSources.length === 0) {
+        throw new Error('mgnacg 播放接口未返回有效下载线路');
+    }
+
+    if (!options.meta) return usableSources[0].url;
+    return {
+        urls: usableSources,
+        url: usableSources[0].url,
+        pageTitle,
+        playPageUrl,
+        animeId: parsed.animeId,
+        epNo: parsed.epNo,
+        episodeId: episode?.id || null,
+        sourceId: usableSources[0].sourceId,
+        sourceName: usableSources[0].sourceName,
+        hls: usableSources[0].hls,
+        sources: rawSources,
+    };
 }
 
 module.exports = {
     download,
     search,
     episodes,
-    SID_LINE,
-    FROM_PARSE,
-    normalizeEpisodeId,
-    parseEpisodeId,
+    parseAnimeReference,
+    parseDownloadInput,
+    SITE,
+    API_BASE,
 };
 
-// 直接运行: node mod/mgnacg.js 1619-3-2
+// 直接运行: node mod/mgnacg.js a672bb58-185b-4d42-928d-8bfdc38c5a22-29
 if (require.main === module) {
-    const arg = process.argv[2] || '1619-3-2';
+    const arg = process.argv[2] || 'a672bb58-185b-4d42-928d-8bfdc38c5a22-29';
     download(arg, { meta: true })
-        .then((r) => {
-            console.log(JSON.stringify(r, null, 2));
+        .then((result) => {
+            console.log(JSON.stringify(result, null, 2));
         })
-        .catch((err) => {
-            console.error('[mgnacg] failed:', err.message);
+        .catch((error) => {
+            console.error('[mgnacg] failed:', error.message);
             process.exit(1);
         });
 }

@@ -31,9 +31,10 @@ const http = axios.create({
         'User-Agent': DEFAULT_UA,
         Accept: 'application/json,text/plain,*/*',
         'Accept-Language': 'zh-CN,zh;q=0.9,en;q=0.8',
+        Origin: SITE,
+        Referer: `${SITE}/`,
         apikey: API_KEY,
         Authorization: `Bearer ${API_KEY}`,
-        'Content-Type': 'application/json',
     },
     validateStatus: () => true,
 });
@@ -91,11 +92,22 @@ function playbackError(payload) {
     return error;
 }
 
+function summarizeTextPayload(text) {
+    const trimmed = String(text || '').trim();
+    if (!trimmed) return '';
+    if (/<(?:!doctype|html|head|body)\b/i.test(trimmed)) {
+        const titleMatch = trimmed.match(/<title[^>]*>([\s\S]*?)<\/title>/i);
+        const title = titleMatch ? cleanText(titleMatch[1]) : '';
+        if (title) return title.slice(0, 160);
+    }
+    return cleanText(trimmed).slice(0, 160);
+}
+
 function responseError(response) {
     const payload = response.data;
     const code = String(payload?.code || payload?.error || '').trim();
     const detail = typeof payload === 'string'
-        ? payload.trim()
+        ? summarizeTextPayload(payload)
         : payload?.message || payload?.details || payload?.hint || payload?.msg;
     const text = [code, detail].filter(Boolean).join(': ');
     const error = new Error(
@@ -135,13 +147,16 @@ async function apiRequest(path, { method = 'get', data, signal, retries = 2, hea
     for (let attempt = 0; attempt <= retries; attempt += 1) {
         throwIfAborted(signal);
         try {
+            const requestHeaders = data !== undefined
+                ? { 'Content-Type': 'application/json', ...headers }
+                : headers;
             const response = await http.request({
                 method,
                 url,
                 data,
                 signal,
                 proxy: getAxiosProxyConfig(),
-                headers,
+                headers: requestHeaders,
             });
             if (response.status < 200 || response.status >= 300) {
                 throw responseError(response);
@@ -288,16 +303,17 @@ async function listEpisodes(input, options = {}) {
         anime_id: `eq.${animeId}`,
         select: 'id,episode_number,title,kind,release_date,duration_seconds',
         order: 'episode_number.asc',
-        limit: String(maxEpisodes),
+        limit: String(maxEpisodes + 1),
     });
+    // 不发送 Prefer: count=exact，避免触发 Cloudflare WAF 返回 403。
     const response = await apiRequest(`/rest/v1/episodes?${query.toString()}`, {
         signal: options.signal,
-        headers: { Prefer: 'count=exact' },
     });
     const rows = responseRows(response.data, '分集');
-    const sorted = rows
-        .filter((episode) => positiveNumber(episode?.id) != null)
-        .slice()
+    const validRows = rows.filter((episode) => positiveNumber(episode?.id) != null);
+    const hasMore = validRows.length > maxEpisodes;
+    const sorted = validRows
+        .slice(0, maxEpisodes)
         .sort((a, b) => Number(a.episode_number) - Number(b.episode_number));
     const episodes = sorted.map((episode) => {
         const episodeId = String(episode.id);
@@ -324,7 +340,9 @@ async function listEpisodes(input, options = {}) {
     const sourceCount = positiveNumber(
         series.currentEpisodes ?? series.current_episodes ?? series.episodeCount ?? series.total_episodes,
     );
-    const episodeCount = countFromHeader ?? sourceCount ?? episodes.length;
+    const episodeCount = countFromHeader ?? (hasMore
+        ? (sourceCount != null && sourceCount > episodes.length ? sourceCount : episodes.length)
+        : (episodes.length || sourceCount || 0));
     const status = series.status && series.status !== '未知'
         ? series.status
         : statusForAnime(series);
@@ -337,7 +355,7 @@ async function listEpisodes(input, options = {}) {
         status,
         episodeCount,
         episodes,
-        truncated: episodeCount > episodes.length,
+        truncated: hasMore || episodeCount > episodes.length,
     };
 }
 
