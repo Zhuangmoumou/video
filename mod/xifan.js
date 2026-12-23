@@ -201,6 +201,13 @@ function positiveNumber(value) {
     return Number.isFinite(number) && number > 0 ? number : null;
 }
 
+function nonNegativeNumber(value) {
+    if (value == null || typeof value === 'boolean') return null;
+    if (typeof value === 'string' && value.trim() === '') return null;
+    const number = Number(value);
+    return Number.isFinite(number) && number >= 0 ? number : null;
+}
+
 function formatEpisodeNumber(value) {
     const number = Number(value);
     if (!Number.isFinite(number)) return String(value ?? '').trim();
@@ -317,9 +324,9 @@ async function listEpisodes(input, options = {}) {
         .sort((a, b) => Number(a.episode_number) - Number(b.episode_number));
     const episodes = sorted.map((episode) => {
         const episodeId = String(episode.id);
-        const episodeNumber = positiveNumber(episode.episode_number);
+        const episodeNumber = nonNegativeNumber(episode.episode_number);
         const order = episodeNumber == null ? null : formatEpisodeNumber(episodeNumber);
-        const episodeTitle = cleanText(episode.title) || (order ? `第${order}集` : `剧集 ${episodeId}`);
+        const episodeTitle = cleanText(episode.title) || (order != null ? `第${order}集` : `剧集 ${episodeId}`);
         const pageUrl = `${SITE}/anime/${animeId}/play/${episodeId}`;
         return {
             id: episodeId,
@@ -427,6 +434,92 @@ function withPlaybackRateLimit(task, signal) {
     return queued;
 }
 
+const META_CACHE_TTL_MS = 10 * 60 * 1000;
+const META_CACHE_MAX = 200;
+const animeTitleCache = new Map();
+const episodeMetaCache = new Map();
+
+function readCache(cache, key) {
+    const entry = cache.get(key);
+    if (!entry) return undefined;
+    if (Date.now() > entry.expiresAt) {
+        cache.delete(key);
+        return undefined;
+    }
+    return entry.value;
+}
+
+function writeCache(cache, key, value) {
+    if (cache.size >= META_CACHE_MAX) {
+        const oldestKey = cache.keys().next().value;
+        if (oldestKey !== undefined) cache.delete(oldestKey);
+    }
+    cache.set(key, { value, expiresAt: Date.now() + META_CACHE_TTL_MS });
+}
+
+async function resolveXifanMeta(animeId, episodeId, signal) {
+    let resolvedAnimeId = animeId || null;
+    let animeTitle = null;
+    let episodeTitle = null;
+    let episodeNumber = null;
+
+    if (episodeId) {
+        const epKey = String(episodeId);
+        let epMeta = readCache(episodeMetaCache, epKey);
+        if (epMeta === undefined) {
+            try {
+                const query = new URLSearchParams({
+                    id: `eq.${epKey}`,
+                    select: 'id,anime_id,episode_number,title',
+                    limit: '1',
+                });
+                const res = await apiRequest(`/rest/v1/episodes?${query.toString()}`, { signal, retries: 1 });
+                const rows = responseRows(res.data, '分集');
+                const row = rows[0] || null;
+                epMeta = row ? {
+                    animeId: row.anime_id != null ? String(row.anime_id).trim() : null,
+                    episodeTitle: cleanText(row.title) || null,
+                    episodeNumber: nonNegativeNumber(row.episode_number),
+                } : null;
+                if (epMeta) writeCache(episodeMetaCache, epKey, epMeta);
+            } catch (error) {
+                if (signal?.aborted || error?.name === 'AbortError' || error?.code === 'ERR_CANCELED') throw error;
+                epMeta = null;
+            }
+        }
+        if (epMeta) {
+            if (!resolvedAnimeId && epMeta.animeId) resolvedAnimeId = epMeta.animeId;
+            episodeTitle = epMeta.episodeTitle;
+            episodeNumber = epMeta.episodeNumber;
+        }
+    }
+
+    if (resolvedAnimeId) {
+        const animeKey = String(resolvedAnimeId);
+        let cachedTitle = readCache(animeTitleCache, animeKey);
+        if (cachedTitle === undefined) {
+            try {
+                const query = new URLSearchParams({
+                    id: `eq.${animeKey}`,
+                    select: 'id,title,title_original',
+                    limit: '1',
+                });
+                const res = await apiRequest(`/rest/v1/animes?${query.toString()}`, { signal, retries: 1 });
+                const rows = responseRows(res.data, '番剧');
+                const row = rows[0] || null;
+                cachedTitle = cleanText(row?.title || row?.title_original || '') || null;
+                if (cachedTitle) writeCache(animeTitleCache, animeKey, cachedTitle);
+            } catch (error) {
+                if (signal?.aborted || error?.name === 'AbortError' || error?.code === 'ERR_CANCELED') throw error;
+                cachedTitle = null;
+            }
+        }
+        animeTitle = cachedTitle;
+    }
+
+    return { animeId: resolvedAnimeId, animeTitle, episodeTitle, episodeNumber };
+}
+
 function normalizeMediaUrl(value) {
     const text = String(value || '').trim();
     try {
@@ -462,8 +555,18 @@ async function download(input, options = {}) {
     if (parsed.sourceId != null && candidates.length > 0 && !selected) {
         throw new Error(`稀饭播放接口未返回 source_id=${parsed.sourceId} 的线路`);
     }
-    const animeId = String(payload?.anime_id || parsed.animeId || '').trim() || null;
-    const pageTitle = parsed.episodeNumber == null ? null : `第${formatEpisodeNumber(parsed.episodeNumber)}集`;
+    let animeId = String(payload?.anime_id || parsed.animeId || '').trim() || null;
+    let animeTitle = cleanText(payload?.anime_title || payload?.title || '') || null;
+    let episodeTitle = cleanText(payload?.episode_title || '') || null;
+    let episodeNumber = parsed.episodeNumber ?? nonNegativeNumber(payload?.episode_number);
+    if (options.meta && options.resolveMeta && (!animeTitle || !episodeTitle || episodeNumber == null)) {
+        const extra = await resolveXifanMeta(animeId, parsed.episodeId, signal);
+        if (!animeId && extra.animeId) animeId = extra.animeId;
+        if (!animeTitle && extra.animeTitle) animeTitle = extra.animeTitle;
+        if (!episodeTitle && extra.episodeTitle) episodeTitle = extra.episodeTitle;
+        if (episodeNumber == null && extra.episodeNumber != null) episodeNumber = extra.episodeNumber;
+    }
+    const pageTitle = episodeNumber == null ? null : `第${formatEpisodeNumber(episodeNumber)}集`;
     const buildSource = (candidate, mediaUrl) => {
         const sourceCode = String(candidate?.source_code || '').trim() || null;
         const pageUrl = animeId
@@ -514,7 +617,15 @@ async function download(input, options = {}) {
             throw fallbackError || new Error(`稀饭播放接口未返回 source_id=${parsed.sourceId} 的有效线路`);
         }
         if (!options.meta) return source.url;
-        return { ...source, candidates };
+        return {
+            ...source,
+            animeTitle,
+            episodeTitle,
+            episodeNumber,
+            animeId,
+            episodeId: parsed.episodeId,
+            candidates,
+        };
     }
 
     const sources = usableCandidates.slice();
@@ -531,9 +642,11 @@ async function download(input, options = {}) {
         url: sources[0].url,
         pageUrl: sources[0].pageUrl,
         pageTitle,
+        animeTitle,
+        episodeTitle,
+        episodeNumber,
         animeId,
         episodeId: parsed.episodeId,
-        episodeNumber: parsed.episodeNumber,
         sourceId: sources[0].sourceId,
         sourceCode: sources[0].sourceCode,
         sourceName: sources[0].sourceName,

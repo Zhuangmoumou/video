@@ -6,6 +6,7 @@
  */
 
 const express = require('express');
+const { parseTaskCode } = require('../utils/validation');
 
 /**
  * @param {Object} deps 从 app.js 注入的依赖
@@ -20,6 +21,7 @@ module.exports = function createApiRouter(deps) {
         // ── 核心任务函数 ──
         processTask,
         processTaskQueue,
+        normalizeTaskItems,
         killAndReset,
         forceCleanFiles,
         taskManager,
@@ -74,7 +76,8 @@ module.exports = function createApiRouter(deps) {
         res.flushHeaders();
 
         // ── 参数校验 ──
-        if (!body.url || !body.code) {
+        const hasInput = Boolean(body.url || body.input || (Array.isArray(body.items) && body.items.length));
+        if (!hasInput || !body.code) {
             res.write(JSON.stringify({ type: 'error', error: '缺少必需参数 url 或 code' }) + '\n');
             res.end();
             return;
@@ -101,38 +104,19 @@ module.exports = function createApiRouter(deps) {
             return;
         }
 
-        const taskUrls = splitTaskUrls(body.url);
-        if (!taskUrls.length) {
-            res.write(JSON.stringify({ type: 'error', error: 'url 字段不能为空' }) + '\n');
-            res.end();
-            return;
-        }
-
-        // ── 解析 file / mod / resolution ──
-        let taskFiles = [];
-        let modField = null;
-        let compressionProfile = RESOLUTION_PRESETS[API_DEFAULT_RESOLUTION];
+        // ── 解析 code / url / items / file / mod / resolution / naming ──
+        let taskCode;
+        let items = [];
         try {
-            taskFiles = splitTaskFiles(body.file);
-            modField = body.mod ? sanitizeModName(body.mod) : null;
-            compressionProfile = getCompressionProfile(body.resolution, API_DEFAULT_RESOLUTION);
+            taskCode = parseTaskCode(body.code);
+            items = await normalizeTaskItems(body);
         } catch (e) {
             res.write(JSON.stringify({ type: 'error', error: e.message || String(e) }) + '\n');
             res.end();
             return;
         }
 
-        if (modField && !mods.has(modField)) {
-            res.write(JSON.stringify({
-                type: 'error',
-                error: `未找到插件: ${modField}（已加载: ${[...mods.keys()].join(', ') || '无'}）`
-            }) + '\n');
-            res.end();
-            return;
-        }
-
         // ── 获取任务锁 ──
-        const taskCode = Number(body.code);
         const taskLockToken = videoTaskLock.tryAcquire(taskCode);
         if (!taskLockToken) {
             const lockStatus = getVideoTaskLockStatusLine();
@@ -148,7 +132,7 @@ module.exports = function createApiRouter(deps) {
         serverState.taskLockToken = taskLockToken;
         serverState.isBusy = true;
         serverState.currentCode = taskCode;
-        taskManager.prepare(taskLockToken, { items: taskUrls.map((input) => ({ input, mod: modField, resolution: compressionProfile.id })) });
+        taskManager.prepare(taskLockToken, { items });
         res.setTimeout(0); // 禁用超时（长任务）
 
         const reportCompressionProfile = body.resolution != null && String(body.resolution).trim() !== '';
@@ -156,15 +140,18 @@ module.exports = function createApiRouter(deps) {
         // ── 执行任务 ──
         const runTask = async () => {
             try {
-                const options = {
-                    compressionProfile,
-                    reportCompressionProfile
-                };
-
-                if (taskUrls.length > 1) {
-                    await processTaskQueue(taskUrls, taskFiles, taskCode, res, modField, options);
+                if (items.length > 1) {
+                    await processTaskQueue(items, null, taskCode, res, null, {
+                        reportCompressionProfile
+                    });
                 } else {
-                    await processTask(taskUrls[0], taskFiles[0] || null, taskCode, res, modField, options);
+                    const first = items[0];
+                    await processTask(first.input, first.file || null, taskCode, res, first.mod, {
+                        compressionProfile: getCompressionProfile(first.resolution, API_DEFAULT_RESOLUTION),
+                        reportCompressionProfile,
+                        naming: first.naming,
+                        namingMeta: first
+                    });
                 }
             } catch (e) {
                 console.error('[ApiRouter Task Error]', e?.stack || e?.message || e);

@@ -457,6 +457,44 @@ function normalizeMediaUrl(value) {
     }
 }
 
+const ANIME_TITLE_CACHE_TTL_MS = 10 * 60 * 1000;
+const ANIME_TITLE_CACHE_MAX = 200;
+const animeTitleCache = new Map();
+
+function getCachedAnimeTitle(key) {
+    const entry = animeTitleCache.get(key);
+    if (!entry) return undefined;
+    if (Date.now() > entry.expiresAt) {
+        animeTitleCache.delete(key);
+        return undefined;
+    }
+    return entry.value;
+}
+
+function setCachedAnimeTitle(key, value) {
+    if (animeTitleCache.size >= ANIME_TITLE_CACHE_MAX) {
+        const oldestKey = animeTitleCache.keys().next().value;
+        if (oldestKey !== undefined) animeTitleCache.delete(oldestKey);
+    }
+    animeTitleCache.set(key, { value, expiresAt: Date.now() + ANIME_TITLE_CACHE_TTL_MS });
+}
+
+async function resolveAnimeTitle(animeId, site, signal) {
+    if (!animeId) return null;
+    const cacheKey = `${site}|${animeId}`;
+    const cached = getCachedAnimeTitle(cacheKey);
+    if (cached !== undefined) return cached;
+    try {
+        const { data: detail } = await apiRequest(`/anime/${animeId}`, { site, signal, retries: 1 });
+        const title = cleanText(detail?.title) || null;
+        if (title) setCachedAnimeTitle(cacheKey, title);
+        return title;
+    } catch (error) {
+        if (isAbortError(error, signal)) throw error;
+        return null;
+    }
+}
+
 function buildSourceEntry(source, mediaUrl, pageTitle) {
     const isHls = /\.m3u8(?:[?#]|$)/i.test(mediaUrl);
     return {
@@ -495,6 +533,10 @@ async function download(episodeId, options = {}) {
     const rawSources = Array.isArray(initialPayload.sources) ? initialPayload.sources.filter(Boolean) : [];
     const epTitle = cleanText(episode?.title);
     const pageTitle = epTitle ? `第${parsed.epNoText}集 ${epTitle}` : `第${parsed.epNoText}集`;
+    let animeTitle = cleanText(initialPayload.anime?.title || initialPayload.anime_title || initialPayload.title) || null;
+    if (options.meta && options.resolveMeta && !animeTitle) {
+        animeTitle = await resolveAnimeTitle(parsed.animeId, site, signal);
+    }
 
     if (parsed.sourceId) {
         let targetSource = rawSources.find(
@@ -522,6 +564,9 @@ async function download(episodeId, options = {}) {
             urls: [entry],
             url: entry.url,
             pageTitle,
+            animeTitle,
+            episodeTitle: epTitle || null,
+            episodeNumber: parsed.epNo,
             playPageUrl,
             animeId: parsed.animeId,
             epNo: parsed.epNo,
@@ -591,6 +636,9 @@ async function download(episodeId, options = {}) {
         urls: usableSources,
         url: usableSources[0].url,
         pageTitle,
+        animeTitle,
+        episodeTitle: epTitle || null,
+        episodeNumber: parsed.epNo,
         playPageUrl,
         animeId: parsed.animeId,
         epNo: parsed.epNo,

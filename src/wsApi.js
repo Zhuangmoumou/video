@@ -2,7 +2,10 @@ const { WebSocketServer, WebSocket } = require('ws');
 const crypto = require('crypto');
 const fs = require('fs-extra');
 const path = require('path');
-const { OUT_DIR, readRuntimeConfig, getUiResolutionOptions, getOriginConfig } = require('./config');
+const {
+    OUT_DIR, readRuntimeConfig, getUiResolutionOptions, getOriginConfig,
+    getUiNamingOptions, getDefaultNamingMode
+} = require('./config');
 const { terminal } = require('./taskStore');
 const { PROGRESS_UPDATE_INTERVAL_MS } = require('./utils/progress');
 const LOG_BATCH_INTERVAL_MS = 1000;
@@ -228,8 +231,14 @@ function createWsApi({ auth, taskManager, taskService, catalogService, modLoader
             return { loggedOut: true };
         }
         if (method === 'system.ping') return { serverTime: Date.now() };
-        if (method === 'system.describe') return { mods: [...modLoader.mods.keys()], searchMods: [...modLoader.searchMods.keys()],
-            resolutions: getUiResolutionOptions(), origins: await getOriginConfig(), defaults: { resolution: 'api-default' } };
+        if (method === 'system.describe') return {
+            mods: [...modLoader.mods.keys()],
+            searchMods: [...modLoader.searchMods.keys()],
+            resolutions: getUiResolutionOptions(),
+            namingModes: getUiNamingOptions(),
+            origins: await getOriginConfig(),
+            defaults: { resolution: 'api-default', naming: await getDefaultNamingMode() }
+        };
         if (method === 'system.snapshot') return snapshot(peer, params);
         if (method === 'mod.list') return ['none', ...modLoader.mods.keys()];
         if (method === 'mod.search' || method === 'mod.episodes') return catalogService.execute({ ...params, action: method.slice(4) }, { signal });

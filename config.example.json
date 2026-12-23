@@ -9,6 +9,7 @@
             "url": "https://yyy.com/yyy/{1}-{2}-{3}.html"
         }
     ],
+    "naming": "default",
     "auth": {
         "passwordHash": ""
     }

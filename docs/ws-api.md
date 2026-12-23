@@ -38,10 +38,12 @@
 
 `url` / `input` 支持单个输入和逗号队列。`code` 可选，省略时服务器生成；它是展示编号，稳定身份使用返回的 UUID `taskId`。`file` 的规则与原接口相同：不带 `.mp4`，多个名字用逗号分隔。省略 `resolution` 使用 `api-default`（320×170）。
 
-`task.submitBatch` 与 `task.submit` 都接受 `items`，允许批量使用不同插件和分辨率：
+可选命名能力：传入 `naming: "anime"`（也可通过服务端 `config.json` 的 `"naming": "anime"` 或环境变量 `VIDEO_NAMING_MODE=anime` 设为默认；未指定显式 `file` 时生效）时，成品按 `番剧名-集名-集数.mp4` 保存，自动过滤跨平台非法字符、集名去重、集数两位补零（如 `01`）并限制 UTF-8 字节长度。支持在顶层或 `items[i]` 中可选透传 `animeName`、`episodeName`、`episodeNumber`，缺省字段由插件解析补齐。`naming` 和元数据字段同时参与 `requestKey` 幂等参数校验。
+
+`task.submitBatch` 与 `task.submit` 都接受 `items`，允许批量使用不同插件、分辨率和命名选项：
 
 ```json
-{"jsonrpc":"2.0","id":"submit-2","method":"task.submitBatch","params":{"requestKey":"<stable-request-key>","items":[{"input":"episode-a","mod":"mgnacg","resolution":"source","file":"episode-a"},{"input":"episode-b","mod":"sorani","resolution":"720p"}]}}
+{"jsonrpc":"2.0","id":"submit-2","method":"task.submitBatch","params":{"requestKey":"<stable-request-key>","naming":"anime","items":[{"input":"episode-a","mod":"mgnacg","resolution":"source","animeName":"葬送的芙莉莲","episodeName":"冒险的终点","episodeNumber":1},{"input":"episode-b","mod":"sorani","resolution":"720p"}]}}
 ```
 
 一个批次共用一个 `taskId`，最多 500 项，逐项执行、逐项发布成品；单项失败后继续下一项。服务端仍只有一个执行槽，忙碌时返回 `SERVER_BUSY`。

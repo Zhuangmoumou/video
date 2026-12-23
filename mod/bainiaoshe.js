@@ -301,6 +301,7 @@ async function download(input, options = {}) {
         urls,
         pageUrl: `${SITE}/`,
         pageTitle: `${detail.title || id} ${episodeTitle}`,
+        animeTitle: detail.title || null,
         videoId: id,
         episodeOrder: index + 1,
         episodeIndex: index,

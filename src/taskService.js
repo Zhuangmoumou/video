@@ -2,8 +2,13 @@ const fs = require('fs-extra');
 const path = require('path');
 const crypto = require('crypto');
 const { pipeline } = require('stream/promises');
-const { ROOT_DIR, OUT_DIR, API_DEFAULT_RESOLUTION, FRONTEND_DEFAULT_RESOLUTION, RESOLUTION_PRESETS, getUiResolutionOptions, getCompressionProfile } = require('./config');
+const {
+    ROOT_DIR, OUT_DIR, API_DEFAULT_RESOLUTION, FRONTEND_DEFAULT_RESOLUTION, RESOLUTION_PRESETS,
+    DEFAULT_NAMING_MODE, getUiResolutionOptions, getCompressionProfile,
+    normalizeNamingMode, getDefaultNamingMode, getUiNamingOptions
+} = require('./config');
 const { sanitizeModName, sanitizeTaskFileBase, resolveInsideDir, splitTaskFiles, splitTaskUrls, parseTaskCode } = require('./utils/validation');
+const { extractNamingMeta, mergeNamingMeta, buildAnimeFileName, disambiguateFileName } = require('./utils/filename');
 const { createProgressLimiter, createSpeedAverager } = require('./utils/progress');
 const { isAbortError, throwIfAborted } = require('./utils/abort');
 const { MAX_DOWNLOAD_ATTEMPTS, retryDownload } = require('./utils/retry');
@@ -89,9 +94,11 @@ const buildUiState = () => {
         logs: logStore.recent(18),
         mods: ['none', ...mods.keys()],
         resolutions: getUiResolutionOptions(),
+        namingModes: getUiNamingOptions(),
         defaults: {
             apiResolution: API_DEFAULT_RESOLUTION,
-            frontendResolution: FRONTEND_DEFAULT_RESOLUTION
+            frontendResolution: FRONTEND_DEFAULT_RESOLUTION,
+            naming: DEFAULT_NAMING_MODE
         }
     };
 };
@@ -113,6 +120,114 @@ const forceCleanFiles = async () => {
     taskManager.store.publish('files', 'files.cleared', { deleted: deletedFiles });
     return deletedFiles;
 };
+    const resolveDefaultFileName = (urlFragment, file, code, isHttpUrl) => {
+        if (!file) {
+            if (isHttpUrl) {
+                try {
+                    const urlObj = new URL(urlFragment);
+                    const pathName = urlObj.pathname.split('/').pop() || 'video';
+                    return `${code}_${pathName.replace(/[^a-z0-9]/gi, '_')}.mp4`;
+                } catch (e) {
+                    return `${code}_video.mp4`;
+                }
+            }
+            const safe = String(urlFragment).replace(/[^a-z0-9._-]/gi, '_').replace(/\.\.+/g, '_');
+            return `${safe || code}.mp4`;
+        }
+        return `${sanitizeTaskFileBase(file)}.mp4`;
+    };
+
+    const resolveModOption = (value, fallback = null) => {
+        if (value == null) return fallback;
+        const trimmed = String(value).trim();
+        if (!trimmed) return fallback;
+        if (trimmed.toLowerCase() === 'none') return null;
+        return sanitizeModName(trimmed);
+    };
+
+    const pickFirstDefinedOption = (...values) => {
+        for (const value of values) {
+            if (value == null) continue;
+            if (typeof value === 'string' && value.trim() === '') continue;
+            return value;
+        }
+        return undefined;
+    };
+
+    const normalizeTaskPayload = async (body, { allowMissingModCheck = false } = {}) => {
+        const files = splitTaskFiles(body.file);
+        const defaultMod = resolveModOption(body.mod, null);
+        if (!allowMissingModCheck && defaultMod && !mods.has(defaultMod)) {
+            throw new Error(`未找到插件: ${defaultMod}（已加载: ${[...mods.keys()].join(', ') || '无'}）`);
+        }
+        const defaultResolution = getCompressionProfile(body.resolution, API_DEFAULT_RESOLUTION).id;
+        const fallbackNaming = await getDefaultNamingMode();
+        const topNamingInput = pickFirstDefinedOption(body.naming, body.namingMode, body.saveByEpisode);
+        const explicitTopNaming = topNamingInput !== undefined
+            ? normalizeNamingMode(topNamingInput, fallbackNaming)
+            : undefined;
+        const defaultNaming = explicitTopNaming ?? fallbackNaming;
+        const topMeta = extractNamingMeta(body);
+        const values = Array.isArray(body.items) ? body.items : splitTaskUrls(body.url || body.input || '');
+        if (!values.length || values.length > 500) throw new Error('必须提供 1 到 500 个任务输入');
+
+        const isSingle = values.length === 1;
+        const items = [];
+        const hashItems = [];
+        values.forEach((value, index) => {
+            const raw = typeof value === 'string' ? { input: value } : value;
+            if (!raw || typeof raw !== 'object') throw new Error('任务输入无效');
+            const input = String(raw.input || raw.url || '').trim();
+            if (!input || input.length > 8192) throw new Error('任务输入不能为空或过长');
+            const mod = resolveModOption(raw.mod, defaultMod);
+            if (!allowMissingModCheck && mod && !mods.has(mod)) {
+                throw new Error(`未找到插件: ${mod}（已加载: ${[...mods.keys()].join(', ') || '无'}）`);
+            }
+            const itemNamingInput = pickFirstDefinedOption(raw.naming, raw.namingMode, raw.saveByEpisode);
+            const explicitItemNaming = itemNamingInput !== undefined
+                ? normalizeNamingMode(itemNamingInput, defaultNaming)
+                : explicitTopNaming;
+            const naming = explicitItemNaming ?? defaultNaming;
+            const rawMeta = extractNamingMeta(raw);
+            const namingMeta = {
+                animeName: rawMeta.animeName ?? topMeta.animeName ?? null,
+                episodeName: rawMeta.episodeName ?? (isSingle ? topMeta.episodeName : null) ?? null,
+                episodeNumber: rawMeta.episodeNumber ?? (isSingle ? topMeta.episodeNumber : null) ?? null
+            };
+            const item = {
+                input,
+                mod,
+                file: raw.file ? sanitizeTaskFileBase(raw.file) : getQueueFileName(files, index, values.length),
+                resolution: getCompressionProfile(raw.resolution || defaultResolution, API_DEFAULT_RESOLUTION).id,
+                naming
+            };
+            const hashItem = {
+                input: item.input,
+                mod: item.mod,
+                file: item.file,
+                resolution: item.resolution
+            };
+            if (explicitItemNaming !== undefined) hashItem.naming = explicitItemNaming;
+            if (namingMeta.animeName) {
+                item.animeName = namingMeta.animeName;
+                hashItem.animeName = namingMeta.animeName;
+            }
+            if (namingMeta.episodeName) {
+                item.episodeName = namingMeta.episodeName;
+                hashItem.episodeName = namingMeta.episodeName;
+            }
+            if (namingMeta.episodeNumber != null) {
+                item.episodeNumber = namingMeta.episodeNumber;
+                hashItem.episodeNumber = namingMeta.episodeNumber;
+            }
+            items.push(item);
+            hashItems.push(hashItem);
+        });
+        return { items, hashItems };
+    };
+
+    const normalizeTaskItems = async (body, options = {}) => (await normalizeTaskPayload(body, options)).items;
+
 const processTask = async (urlFragment, file = null, code, res, modName = null, options = {}) => {
     const isHttpUrl = typeof urlFragment === 'string' && /^https?:\/\//i.test(urlFragment);
     const requestedMod = modName ? sanitizeModName(modName) : null;
@@ -120,6 +235,11 @@ const processTask = async (urlFragment, file = null, code, res, modName = null, 
     const queueMode = Boolean(options.queueMode);
     const queueLabel = options.total > 1 ? ` [${options.index + 1}/${options.total}]` : '';
     const compressionProfile = options.compressionProfile || RESOLUTION_PRESETS[API_DEFAULT_RESOLUTION];
+    const namingMode = normalizeNamingMode(options.naming, DEFAULT_NAMING_MODE);
+    const providedMeta = extractNamingMeta(options.namingMeta || options);
+    const useAnimeNaming = !file && namingMode === 'anime';
+    const needPluginMeta = useAnimeNaming
+        && (!providedMeta.animeName || !providedMeta.episodeName || providedMeta.episodeNumber == null);
 
     // 默认 mgnacg 编号路径 / mgnacg 完整 URL / 显式插件 / 直接打开页面
     let fullUrl;
@@ -131,28 +251,11 @@ const processTask = async (urlFragment, file = null, code, res, modName = null, 
         fullUrl = null; // 用户指定插件时，url 可能不是 http
     }
 
-    let fileName;
-    if (!file) {
-        if (isHttpUrl) {
-            try {
-                const urlObj = new URL(urlFragment);
-                const pathName = urlObj.pathname.split('/').pop() || 'video';
-                fileName = `${code}_${pathName.replace(/[^a-z0-9]/gi, '_')}.mp4`;
-            } catch (e) {
-                fileName = `${code}_video.mp4`;
-            }
-        } else {
-            const safe = String(urlFragment).replace(/[^a-z0-9._-]/gi, '_').replace(/\.\.+/g, '_');
-            fileName = `${safe || code}.mp4`;
-        }
-    } else {
-        fileName = `${sanitizeTaskFileBase(file)}.mp4`;
-    }
-
-    const downloadPath = resolveInsideDir(ROOT_DIR, fileName);
-    const outPath = resolveInsideDir(OUT_DIR, fileName);
     const itemIndex = options.index || 0;
-    taskManager.beginItem(itemIndex, urlFragment, { mod: requestedMod, resolution: compressionProfile.id });
+    const defaultFileName = resolveDefaultFileName(urlFragment, file, code, isHttpUrl);
+    const downloadFileName = useAnimeNaming ? `${code}_${itemIndex + 1}_raw.mp4` : defaultFileName;
+    const downloadPath = resolveInsideDir(ROOT_DIR, downloadFileName);
+    taskManager.beginItem(itemIndex, urlFragment, { mod: requestedMod, resolution: compressionProfile.id, naming: namingMode });
     state.res = res;
     if (res && options.attachResponseClose !== false) res.on('close', () => {
         if (state.res === res) {
@@ -193,6 +296,7 @@ const processTask = async (urlFragment, file = null, code, res, modName = null, 
         let downloadSources = [];
         let pageTitle = null;
         let cutRanges = [];
+        let resolvedNamingMeta = { animeName: null, episodeName: null, episodeNumber: null };
 
         const setPluginSources = (resolved, fallbackReferer) => {
             downloadSources = resolved.sources.map((source) => {
@@ -210,7 +314,7 @@ const processTask = async (urlFragment, file = null, code, res, modName = null, 
             state.currentTask = `插件:${requestedMod}`;
             try {
                 throwIfAborted(state.abortController?.signal);
-                const resolved = await resolveByMod(requestedMod, urlFragment, updateStatus);
+                const resolved = await resolveByMod(requestedMod, urlFragment, updateStatus, { resolveMeta: needPluginMeta });
                 setPluginSources(resolved, fullUrl);
             } catch (e) {
                 if (isAbortError(e) || state.abortController?.signal?.aborted) throw e;
@@ -224,7 +328,7 @@ const processTask = async (urlFragment, file = null, code, res, modName = null, 
                 try {
                     throwIfAborted(state.abortController?.signal);
                     updateStatus('🔌 mgnacg 任务优先使用插件快速解析');
-                    const resolved = await resolveByMod('mgnacg', urlFragment, updateStatus);
+                    const resolved = await resolveByMod('mgnacg', urlFragment, updateStatus, { resolveMeta: needPluginMeta });
                     setPluginSources(resolved, fullUrl);
                 } catch (e) {
                     if (isAbortError(e) || state.abortController?.signal?.aborted) throw e;
@@ -391,6 +495,7 @@ const processTask = async (urlFragment, file = null, code, res, modName = null, 
 
                 pageTitle = source.pageTitle || null;
                 cutRanges = source.cutRanges || [];
+                resolvedNamingMeta = extractNamingMeta(source);
                 downloadCompleted = true;
                 if (sourceCount > 1) updateStatus(`✅ ${sourceLabel}下载成功`);
                 break;
@@ -410,6 +515,28 @@ const processTask = async (urlFragment, file = null, code, res, modName = null, 
             if (sourceCount === 1) throw downloadError;
             throw new Error(`全部 ${sourceCount} 条下载线路均失败，最后错误: ${downloadError?.message || downloadError}`);
         }
+
+        let fileName = defaultFileName;
+        const effectivePageTitle = pageTitle && pageTitle !== '未知标题' ? pageTitle : null;
+        if (useAnimeNaming) {
+            const finalMeta = mergeNamingMeta(providedMeta, resolvedNamingMeta);
+            fileName = buildAnimeFileName({
+                animeName: finalMeta.animeName,
+                episodeName: finalMeta.episodeName,
+                episodeNumber: finalMeta.episodeNumber,
+                pageTitle: effectivePageTitle,
+                fallbackBase: defaultFileName.replace(/\.mp4$/i, '')
+            });
+            if (options.batchUsedFileNames) {
+                const uniqueName = disambiguateFileName(fileName, options.batchUsedFileNames);
+                if (uniqueName !== fileName) {
+                    updateStatus(`🏷 检测到同批次重名，自动去重: ${fileName} -> ${uniqueName}`);
+                    fileName = uniqueName;
+                }
+            }
+            updateStatus(`🏷 成品命名: ${fileName}`);
+        }
+        const outPath = resolveInsideDir(OUT_DIR, fileName);
 
         state.currentTask = 'FFmpeg压缩';
         taskManager.setPhase(compressionProfile.passthrough && !cutRanges.length ? 'output' : 'compress', state.currentTask);
@@ -435,10 +562,13 @@ const processTask = async (urlFragment, file = null, code, res, modName = null, 
         if (!stat.size) throw new Error('输出文件为空');
         const fileId = crypto.randomUUID();
         const artifactDirectory = path.join(OUT_DIR, 'artifacts', state.taskId, fileId);
-        const artifactPath = path.join(artifactDirectory, fileName);
+        const artifactPath = resolveInsideDir(artifactDirectory, fileName);
         await fs.ensureDir(artifactDirectory);
         await fs.move(outPath, artifactPath);
         await fs.link(artifactPath, outPath);
+        if (options.batchUsedFileNames) {
+            options.batchUsedFileNames.add(fileName.toLowerCase());
+        }
         throwIfAborted(state.abortController?.signal);
         taskManager.reportProcessing({ outputBytes: stat.size, percent: 100 });
         await taskManager.addOutput({ fileId, name: fileName,
@@ -449,7 +579,8 @@ const processTask = async (urlFragment, file = null, code, res, modName = null, 
         if (res && !res.writableEnded && !res.destroyed) {
             const payload = {
                 type: "url",
-                url: `https://${res.req.headers.host}/dl/${fileName}`
+                name: fileName,
+                url: `https://${res.req.headers.host}/dl/${encodeURIComponent(fileName)}`
             };
             if (pageTitle) payload.title = pageTitle;
             res.write(JSON.stringify(payload) + '\n');
@@ -494,6 +625,7 @@ const processTaskQueue = async (urls, file = null, code, res, modName = null, op
     writeQueueMessage(`📋 队列已创建: ${total} 个任务\n${urls.map((url, i) => `${i + 1}. ${typeof url === 'object' ? url.input : url}`).join('\n')}`);
 
     try {
+        const batchUsedFileNames = new Set();
         for (let i = 0; i < total; i++) {
             if (!state.isBusy || state.currentCode !== code) break;
 
@@ -508,10 +640,13 @@ const processTaskQueue = async (urls, file = null, code, res, modName = null, op
                 item.file || getQueueFileName(file, i, total),
                 code,
                 res,
-                item.mod || modName,
+                item.mod !== undefined ? item.mod : modName,
                 {
                     ...options,
                     compressionProfile: item.resolution ? getCompressionProfile(item.resolution) : options.compressionProfile,
+                    naming: item.naming ?? options.naming,
+                    namingMeta: mergeNamingMeta(extractNamingMeta(item), { animeName: extractNamingMeta(options.namingMeta || options).animeName }),
+                    batchUsedFileNames,
                     queueMode: true,
                     index: i,
                     total,
@@ -528,24 +663,10 @@ const processTaskQueue = async (urls, file = null, code, res, modName = null, op
 
     async function submitTask(body) {
         const code = body.code == null ? Date.now() % 1000000000 : parseTaskCode(body.code);
-        const files = splitTaskFiles(body.file);
-        const defaultMod = body.mod && body.mod !== 'none' ? sanitizeModName(body.mod) : null;
-        const defaultResolution = getCompressionProfile(body.resolution).id;
-        const values = Array.isArray(body.items) ? body.items : splitTaskUrls(body.url || body.input || '');
-        if (!values.length || values.length > 500) throw new Error('必须提供 1 到 500 个任务输入');
-        const items = values.map((value, index) => {
-            const raw = typeof value === 'string' ? { input: value } : value;
-            if (!raw || typeof raw !== 'object') throw new Error('任务输入无效');
-            const input = String(raw.input || raw.url || '').trim();
-            if (!input || input.length > 8192) throw new Error('任务输入不能为空或过长');
-            const mod = raw.mod && raw.mod !== 'none' ? sanitizeModName(raw.mod) : defaultMod;
-            if (mod && !mods.has(mod)) throw new Error(`未找到插件: ${mod}`);
-            return { input, mod, file: raw.file ? sanitizeTaskFileBase(raw.file) : getQueueFileName(files, index, values.length),
-                resolution: getCompressionProfile(raw.resolution || defaultResolution).id };
-        });
+        const { items, hashItems } = await normalizeTaskPayload(body);
         const requestKey = body.requestKey == null ? null : String(body.requestKey);
         if (requestKey && requestKey.length > 128) throw new Error('requestKey 过长');
-        const requestHash = crypto.createHash('sha256').update(JSON.stringify({ code: body.code == null ? null : code, items })).digest('hex');
+        const requestHash = crypto.createHash('sha256').update(JSON.stringify({ code: body.code == null ? null : code, items: hashItems })).digest('hex');
         const existing = requestKey && taskManager.store.findRequest(requestKey);
         if (existing) {
             if (existing.requestHash !== requestHash) {
@@ -561,13 +682,17 @@ const processTaskQueue = async (urls, file = null, code, res, modName = null, op
             await saved;
             throwIfAborted(token.abortController.signal);
             if (items.length > 1) await processTaskQueue(items, null, code, null, null, {});
-            else await processTask(items[0].input, items[0].file, code, null, items[0].mod,
-                { compressionProfile: getCompressionProfile(items[0].resolution), reportCompressionProfile: true });
+            else await processTask(items[0].input, items[0].file, code, null, items[0].mod, {
+                compressionProfile: getCompressionProfile(items[0].resolution),
+                reportCompressionProfile: true,
+                naming: items[0].naming,
+                namingMeta: extractNamingMeta(items[0])
+            });
         }).catch((error) => console.error('[WS task]', error?.stack || error));
         await saved;
         return { accepted: true, taskId: record.taskId, task: taskManager.store.view(record) };
     }
-    return { processTask, processTaskQueue, submitTask, forceCleanFiles, getDownloadEntries, buildUiState };
+    return { processTask, processTaskQueue, submitTask, normalizeTaskItems, forceCleanFiles, getDownloadEntries, buildUiState };
 }
 
 module.exports = { createTaskService, formatChinaTime };

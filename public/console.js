@@ -13,8 +13,11 @@ const state = {
     searchMods: [],
     downloadMods: [],
     resolutions: [],
+    namingModes: [],
     selectedOrigin: '',
     selectedResolution: 'source',
+    selectedNaming: '',
+    namingTouched: false,
     files: [],
     busy: false,
     streamText: '正在初始化...',
@@ -53,6 +56,7 @@ const els = {
     fileInput: document.getElementById('file-input'),
     modSelect: document.getElementById('mod-select'),
     resolutionSelect: document.getElementById('resolution-select'),
+    namingSelect: document.getElementById('naming-select'),
     sourcePreview: document.getElementById('source-preview'),
     sourceField: document.querySelector('.source-field'),
     stopBtn: document.getElementById('stop-btn'),
@@ -231,6 +235,28 @@ function renderResolutions(resolutions = []) {
     state.selectedResolution = selected;
     els.resolutionSelect.value = selected;
     els.apiStatus.textContent = selected === 'api-default' ? '分辨率 320x170' : `分辨率 ${selected}`;
+}
+
+function renderNamingModes(modes = [], defaultMode = 'default') {
+    if (!els.namingSelect) return;
+    const list = Array.isArray(modes) && modes.length
+        ? modes
+        : [
+            { id: 'default', label: '默认命名' },
+            { id: 'anime', label: '番剧名-集名-集数' }
+        ];
+    state.namingModes = list;
+    els.namingSelect.innerHTML = list
+        .map((item) => `<option value="${esc(item.id)}">${esc(item.label)}</option>`)
+        .join('');
+    const desired = state.namingTouched && state.selectedNaming
+        ? state.selectedNaming
+        : (defaultMode || 'default');
+    const selected = list.find((item) => item.id === desired)
+        ? desired
+        : (list[0]?.id || 'default');
+    state.selectedNaming = selected;
+    els.namingSelect.value = selected;
 }
 
 function renderFiles(files = []) {
@@ -450,16 +476,20 @@ async function toggleCatalogSeries(index) {
         });
         if (state.catalogController !== controller) return;
         if (!result || !Array.isArray(result.episodes)) throw new Error('分集响应格式无效');
-        const seriesTitle = String(result.title || series.title || series.id);
+        const rawSeriesTitle = String(result.title || series.title || '').trim();
+        const seriesTitle = rawSeriesTitle || String(series.id || '').trim();
         state.episodeResults = result.episodes.map((item) => {
             const input = String(item?.input ?? item?.id ?? '').trim();
+            const rawEpisodeTitle = String(item?.title || '').trim();
             return {
                 ...item,
                 id: String(item?.id ?? input).trim(),
                 input,
-                title: String(item?.title || input).trim(),
+                title: rawEpisodeTitle || input,
+                rawTitle: rawEpisodeTitle || null,
                 mod: series.mod,
-                seriesTitle
+                seriesTitle,
+                rawSeriesTitle: rawSeriesTitle || null
             };
         }).filter((item) => item.input);
         setCatalogStatus(result.truncated
@@ -671,11 +701,12 @@ function collectPayload() {
     const payload = {
         url: input,
         code: Number.isSafeInteger(displayedCode) && displayedCode > 0 ? displayedCode : Number(buildCode()),
-        resolution: state.selectedResolution
+        resolution: state.selectedResolution,
+        naming: state.selectedNaming || 'default'
     };
 
     const file = els.fileInput.value.trim();
-    const autoFile = buildAutoFileField(rawInput);
+    const autoFile = payload.naming === 'anime' ? '' : buildAutoFileField(rawInput);
     if (file) {
         payload.file = file;
     } else if (autoFile) {
@@ -743,13 +774,35 @@ async function downloadSelectedEpisodes() {
     }
 
     const code = Number(buildCode());
-    const payload = {
-        url: inputs.join(','),
-        file: selected.map((episode, index) => buildEpisodeOutputName(episode, index, code)).join(','),
-        code,
-        resolution: state.selectedResolution,
-        mod
-    };
+    const useAnimeNaming = state.selectedNaming === 'anime';
+    const payload = useAnimeNaming
+        ? {
+            code,
+            resolution: state.selectedResolution,
+            mod,
+            naming: 'anime',
+            items: selected.map((episode) => {
+                const item = {
+                    input: String(episode.input || '').trim(),
+                    mod,
+                    resolution: state.selectedResolution,
+                    naming: 'anime'
+                };
+                if (episode.rawSeriesTitle) item.animeName = episode.rawSeriesTitle;
+                if (episode.rawTitle) item.episodeName = episode.rawTitle;
+                const epNumber = episode.episodeNumber ?? episode.epNo ?? episode.order;
+                if (epNumber != null && epNumber !== '') item.episodeNumber = epNumber;
+                return item;
+            })
+        }
+        : {
+            url: inputs.join(','),
+            file: selected.map((episode, index) => buildEpisodeOutputName(episode, index, code)).join(','),
+            code,
+            resolution: state.selectedResolution,
+            naming: state.selectedNaming || 'default',
+            mod
+        };
     els.taskId.textContent = `#${code}`;
     setLog(`已提交搜索分集任务（${selected.length} 集）:\n${JSON.stringify(payload, null, 2)}`);
     setCatalogStatus(`正在下载 ${selected.length} 集…`);
@@ -798,6 +851,7 @@ async function refreshAll() {
     renderMods(bootstrap.mods || ['none']);
     renderSearchProviders(bootstrap.searchMods || []);
     renderResolutions(bootstrap.resolutions || []);
+    renderNamingModes(bootstrap.namingModes || [], bootstrap.defaults?.naming || 'default');
     renderFiles(bootstrap.files || []);
     renderOrigins(bootstrap.origins || []);
     renderTemplates();
@@ -884,6 +938,12 @@ function bindEvents() {
             ? '分辨率 320x170'
             : `分辨率 ${state.selectedResolution}`;
     });
+    if (els.namingSelect) {
+        els.namingSelect.addEventListener('change', () => {
+            state.selectedNaming = els.namingSelect.value;
+            state.namingTouched = true;
+        });
+    }
     els.regenCode.addEventListener('click', () => {
         els.taskId.textContent = `#${buildCode()}`;
     });

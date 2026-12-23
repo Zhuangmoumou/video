@@ -766,7 +766,8 @@ p {
 
     .task-form .field-full,
     .task-form .origin-field,
-    .task-form .resolution-field {
+    .task-form .resolution-field,
+    .task-form .naming-field {
         grid-column: 1 / -1;
     }
 

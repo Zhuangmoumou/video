@@ -1,10 +1,11 @@
 const express = require('express');
+const { parseTaskCode } = require('../utils/validation');
 
 module.exports = function createLegacyRouter(deps) {
     const {
         requireBearerAuth, taskManager, taskService, modLoader, logStore,
-        splitTaskUrls, splitTaskFiles, sanitizeModName, getOriginConfig,
-        getCompressionProfile, RESOLUTION_PRESETS, API_DEFAULT_RESOLUTION, OUT_DIR, fs, path
+        getOriginConfig, getDefaultNamingMode, getUiNamingOptions,
+        getCompressionProfile, API_DEFAULT_RESOLUTION, OUT_DIR, fs, path
     } = deps;
     const router = express.Router();
     const state = taskManager.state;
@@ -13,7 +14,7 @@ module.exports = function createLegacyRouter(deps) {
     const getQueueStatusLine = taskManager.queueStatus;
     const getVideoTaskLockStatusLine = taskManager.lockStatus;
     const killAndReset = taskManager.stopAndWait;
-    const { processTask, processTaskQueue, forceCleanFiles } = taskService;
+    const { processTask, processTaskQueue, normalizeTaskItems, forceCleanFiles } = taskService;
 router.post('/', requireBearerAuth, async (req, res) => {
     // 1. 安全获取 body，防止 undefined 导致崩溃
     const body = req.body || {};
@@ -54,13 +55,15 @@ router.post('/', requireBearerAuth, async (req, res) => {
         res.end(); return;
     }
 
-    // 元数据：插件列表 + 来源模板
+    // 元数据：插件列表 + 来源模板 + 命名能力
     if (body === 'meta' || body.meta) {
-        const origins = await getOriginConfig();
+        const [origins, defaultNaming] = await Promise.all([getOriginConfig(), getDefaultNamingMode()]);
         res.write(JSON.stringify({
             "type": "meta",
             "mods": ['none', ...mods.keys()],
-            "origins": origins
+            "origins": origins,
+            "namingModes": getUiNamingOptions(),
+            "defaults": { naming: defaultNaming }
         }) + '\n');
         res.end(); return;
     }
@@ -116,7 +119,7 @@ router.post('/', requireBearerAuth, async (req, res) => {
     }
 
     // 新建任务
-    if (body.url && body.code) {
+    if ((body.url || body.input || (Array.isArray(body.items) && body.items.length)) && body.code) {
         const activeTaskLock = videoTaskLock.getState();
         if (state.isBusy || activeTaskLock) {
             const queueStatus = getQueueStatusLine();
@@ -139,32 +142,17 @@ router.post('/', requireBearerAuth, async (req, res) => {
             }) + '\n');
             res.end(); return;
         }
-        const taskUrls = splitTaskUrls(body.url);
-        if (!taskUrls.length) {
-            res.write(JSON.stringify({ type: "error", error: "url 字段不能为空" }) + '\n');
-            res.end(); return;
-        }
-        const taskFiles = splitTaskFiles(body.file);
-        // 可选 mod：插件文件名（不含 .js）；指定后 url 会原样传给插件 download()
-        let modField = null;
-        let compressionProfile = RESOLUTION_PRESETS[API_DEFAULT_RESOLUTION];
         const reportCompressionProfile = body.resolution != null && String(body.resolution).trim() !== '';
+        let taskCode;
+        let items = [];
         try {
-            modField = body.mod ? sanitizeModName(body.mod) : null;
-            compressionProfile = getCompressionProfile(body.resolution, API_DEFAULT_RESOLUTION);
+            taskCode = parseTaskCode(body.code);
+            items = await normalizeTaskItems(body);
         } catch (e) {
             res.write(JSON.stringify({ type: "error", error: e.message || String(e) }) + '\n');
             res.end(); return;
         }
-        if (modField && !mods.has(modField)) {
-            res.write(JSON.stringify({
-                type: "error",
-                error: `未找到插件: ${modField}（已加载: ${[...mods.keys()].join(', ') || '无'}）`
-            }) + '\n');
-            res.end(); return;
-        }
 
-        const taskCode = Number(body.code);
         const taskLockToken = videoTaskLock.tryAcquire(taskCode);
         if (!taskLockToken) {
             const lockStatus = getVideoTaskLockStatusLine();
@@ -178,19 +166,21 @@ router.post('/', requireBearerAuth, async (req, res) => {
         state.taskLockToken = taskLockToken;
         state.isBusy = true;
         state.currentCode = taskCode;
-        taskManager.prepare(taskLockToken, { items: taskUrls.map((input) => ({ input, mod: modField, resolution: compressionProfile.id })) });
+        taskManager.prepare(taskLockToken, { items });
         res.setTimeout(0); // 禁用响应超时，避免长任务中断
         const runTask = async () => {
             try {
-                if (taskUrls.length > 1) {
-                    await processTaskQueue(taskUrls, taskFiles, taskCode, res, modField, {
-                        compressionProfile,
+                if (items.length > 1) {
+                    await processTaskQueue(items, null, taskCode, res, null, {
                         reportCompressionProfile
                     });
                 } else {
-                    await processTask(taskUrls[0], taskFiles[0] || null, taskCode, res, modField, {
-                        compressionProfile,
-                        reportCompressionProfile
+                    const first = items[0];
+                    await processTask(first.input, first.file || null, taskCode, res, first.mod, {
+                        compressionProfile: getCompressionProfile(first.resolution, API_DEFAULT_RESOLUTION),
+                        reportCompressionProfile,
+                        naming: first.naming,
+                        namingMeta: first
                     });
                 }
             } catch (e) {

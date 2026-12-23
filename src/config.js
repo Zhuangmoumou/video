@@ -1,5 +1,6 @@
 const fs = require('fs-extra');
 const path = require('path');
+const { NAMING_MODES, DEFAULT_NAMING_MODE, normalizeNamingMode } = require('./utils/filename');
 
 const PROJECT_DIR = path.resolve(__dirname, '..');
 const PORT = Number(process.env.PORT) || 9898;
@@ -95,8 +96,35 @@ async function getOriginConfig() {
     })).filter((item) => item.name && item.url);
 }
 
+async function getDefaultNamingMode() {
+    const envValue = process.env.VIDEO_NAMING_MODE;
+    if (envValue != null && String(envValue).trim() !== '') {
+        try {
+            return normalizeNamingMode(envValue, DEFAULT_NAMING_MODE);
+        } catch (error) {
+            console.warn(`[Config] 忽略无效的 VIDEO_NAMING_MODE: ${envValue}`);
+        }
+    }
+    const raw = await readRuntimeConfig();
+    const configured = raw?.naming && typeof raw.naming === 'object' ? raw.naming.mode : raw?.naming;
+    if (configured == null || configured === '') return DEFAULT_NAMING_MODE;
+    try {
+        return normalizeNamingMode(configured, DEFAULT_NAMING_MODE);
+    } catch (error) {
+        console.warn(`[Config] 忽略 config.json 中无效的 naming 配置: ${configured}`);
+        return DEFAULT_NAMING_MODE;
+    }
+}
+
+const getUiNamingOptions = () => [
+    { id: 'default', label: '默认命名', description: '沿用编号、自定义 file 或 URL 片段命名' },
+    { id: 'anime', label: '番剧名-集名-集数', description: '自动按 番剧名-集名-集数 命名保存，过滤非法字符并补零' }
+];
+
 module.exports = {
     PROJECT_DIR, PORT, ROOT_DIR, OUT_DIR, DATA_DIR, MOD_DIR, PUBLIC_DIR, PAGE_DIR, CONFIG_FILE,
     API_DEFAULT_RESOLUTION, FRONTEND_DEFAULT_RESOLUTION, RESOLUTION_PRESETS,
-    getCompressionProfile, getUiResolutionOptions, readRuntimeConfig, getOriginConfig
+    NAMING_MODES, DEFAULT_NAMING_MODE,
+    getCompressionProfile, getUiResolutionOptions, readRuntimeConfig, getOriginConfig,
+    normalizeNamingMode, getDefaultNamingMode, getUiNamingOptions
 };

@@ -31,7 +31,7 @@ const buildBasicHeaders = (refererUrl) => {
 
 const getTaskSignal = () => serverState.abortController?.signal || null;
 
-const resolveByMod = async (modName, input, updateStatus) => {
+const resolveByMod = async (modName, input, updateStatus, resolveOptions = {}) => {
     const mod = modLoader.get(modName);
     const signal = getTaskSignal();
     throwIfAborted(signal);
@@ -43,8 +43,10 @@ const resolveByMod = async (modName, input, updateStatus) => {
     let raw;
     try {
         // 同时把 signal 传给插件，并用 race 兜底：即使旧插件不支持 signal，停止也能立刻打断等待
+        const modOptions = { meta: true, signal };
+        if (resolveOptions?.resolveMeta) modOptions.resolveMeta = true;
         raw = await raceWithAbort(
-            Promise.resolve().then(() => mod.download(input, { meta: true, signal })),
+            Promise.resolve().then(() => mod.download(input, modOptions)),
             signal
         );
     } catch (error) {
@@ -129,7 +131,7 @@ const resolveMediaByBrowser = async (fullUrl, updateStatus) => {
 
     let mediaUrl = null;
     let downloadHeaders = null;
-    let pageTitle = '未知标题';
+    let pageTitle = null;
 
     try {
         const UA = DEFAULT_UA;
@@ -157,8 +159,9 @@ const resolveMediaByBrowser = async (fullUrl, updateStatus) => {
         await page.goto(fullUrl, { waitUntil: 'domcontentloaded', timeout: 45000 });
         await page.waitForTimeout(2500);
 
-        pageTitle = await page.title().catch(() => '未知标题');
-        updateStatus(`📄 页面标题: ${pageTitle}`);
+        const initialTitle = String(await page.title().catch(() => '') || '').trim();
+        pageTitle = initialTitle || null;
+        updateStatus(`📄 页面标题: ${pageTitle || '未知标题'}`);
 
         // 1) 先快速 HTML 解析；只有失败后才启动网络嗅探
         updateStatus('尝试直接解析HTML以快速获取链接...');
@@ -214,7 +217,7 @@ const resolveMediaByBrowser = async (fullUrl, updateStatus) => {
 
             try {
                 await page.reload({ waitUntil: 'domcontentloaded', timeout: 45000 });
-                const reloadedTitle = await page.title().catch(() => pageTitle);
+                const reloadedTitle = String(await page.title().catch(() => '') || '').trim();
                 if (reloadedTitle) {
                     pageTitle = reloadedTitle;
                     updateStatus(`📄 页面标题: ${pageTitle}`);

@@ -1,5 +1,5 @@
 const express = require('express');
-const { getOriginConfig } = require('../config');
+const { getOriginConfig, getDefaultNamingMode } = require('../config');
 
 module.exports = function createUiRouter({ auth, taskManager, taskService, modLoader, logStore, catalogService }) {
     const router = express.Router();
@@ -61,20 +61,32 @@ module.exports = function createUiRouter({ auth, taskManager, taskService, modLo
     });
     router.get('/api/ui/bootstrap', requireUiAuth, async (req, res) => {
         res.setHeader('Cache-Control', 'no-store');
+        const uiState = taskService.buildUiState();
+        const [origins, files, defaultNaming] = await Promise.all([
+            getOriginConfig(),
+            taskService.getDownloadEntries(),
+            getDefaultNamingMode()
+        ]);
         res.json({
-            ...taskService.buildUiState(),
+            ...uiState,
+            defaults: { ...uiState.defaults, naming: defaultNaming },
             searchMods: [...modLoader.searchMods.keys()],
-            origins: await getOriginConfig(),
-            files: await taskService.getDownloadEntries()
+            origins,
+            files
         });
     });
     router.get('/config.json', (req, res) => {
         res.setHeader('Cache-Control', 'no-store');
         res.status(404).type('text/plain; charset=utf-8').send('Not found');
     });
-    router.get('/api/ui/state', requireUiAuth, (req, res) => {
+    router.get('/api/ui/state', requireUiAuth, async (req, res) => {
         res.setHeader('Cache-Control', 'no-store');
-        res.json(taskService.buildUiState());
+        const uiState = taskService.buildUiState();
+        const defaultNaming = await getDefaultNamingMode();
+        res.json({
+            ...uiState,
+            defaults: { ...uiState.defaults, naming: defaultNaming }
+        });
     });
     router.get('/api/ui/files', requireUiAuth, async (req, res) => {
         res.setHeader('Cache-Control', 'no-store');

@@ -932,6 +932,7 @@ async function download(input, options = {}) {
             url: mediaUrl,
             pageUrl: finalPageUrl,
             pageTitle,
+            animeTitle: title || null,
             videoId,
             episodeId,
             episodeOrder,

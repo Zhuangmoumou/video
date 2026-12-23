@@ -60,6 +60,7 @@ module.exports = { download, search, episodes };
 |------|------|-----------|------|
 | `meta` | boolean | **始终传 `true`** | `true` 时要求返回完整元数据对象（下方 B 类）；`false` 时返回媒体 URL 字符串（下方 A 类）。建议同时支持两种模式，CLI 调试走 `meta: false`，主程序调用走 `meta: true` |
 | `signal` | `AbortSignal` | **停止任务时传入** | 用户点「停止」时主程序会 abort 该信号。插件应把它传给 axios/`fetch` 等请求，并在长循环间检查 `signal.aborted`，否则解析阶段无法被打断 |
+| `resolveMeta` | boolean | **按需传入** | 当任务启用 `naming: "anime"` 且调用方未提供完整番剧元数据时传 `true`，提示插件按需补查 `animeTitle`、`episodeTitle`、`episodeNumber` |
 | `site` | string | 不传 | 仅 `mgnacg` 等特定插件使用，允许覆盖站点根 URL，默认取插件内置常量 |
 
 > 主程序在调用插件时还会用 `AbortSignal` 与插件 Promise 竞速：即便旧插件未处理 `signal`，停止也能立刻结束等待；但只有插件真正把 `signal` 传给网络请求，才能取消底层 HTTP。
@@ -99,6 +100,7 @@ return {
 | `urls` 或 `mediaUrls` | 多线路时是 | 按优先级排列的下载线路数组，元素可为 URL 字符串或线路对象 |
 | `pageUrl` / `referer` / `refererUrl` | 否 | 下载时的 Referer/Origin 来源页 |
 | `pageTitle` / `title` / `vod_name` | 否 | 视频标题；打印到任务日志，并作为完成响应里的 `title` 字段回传。三个别名按此优先级取首个非空值，**只需返回其中一个** |
+| `animeTitle` / `episodeTitle` / `episodeNumber` | 否 | 结构化番剧名、集名、集数（兼容 `videoTitle`/`workTitle`/`episodeOrder`/`epNo`），启用 `naming: "anime"` 时用于生成 `番剧名-集名-集数.mp4` |
 | `cutRanges` | 否 | 压缩时删除的片段数组，如 `[{ "start": 364, "end": 384 }]`；也支持 `MM:SS` / `HH:MM:SS` 字符串 |
 
 其它字段可自行附加（便于调试），主程序会保留在内部 meta 中，但不保证对外暴露。

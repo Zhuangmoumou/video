@@ -1,6 +1,7 @@
 const fs = require('fs-extra');
 const { MOD_DIR } = require('./config');
 const { sanitizeModName } = require('./utils/validation');
+const { extractNamingMeta } = require('./utils/filename');
 
 function parseTimeToSeconds(value) {
     if (typeof value === 'number' && Number.isFinite(value)) return value;
@@ -41,13 +42,26 @@ function normalizeCutRanges(value) {
     return merged;
 }
 
-function getModMetadata(value, defaults = {}) {
+function pickText(...values) {
+    for (const value of values) {
+        if (typeof value !== 'string') continue;
+        const text = value.trim();
+        if (text) return text;
+    }
+    return null;
+}
+
+function getModMetadata(value, defaults = {}, { allowGenericOrder = true } = {}) {
     if (!value || typeof value !== 'object' || Array.isArray(value)) return defaults;
-    const refererUrl = value.pageUrl || value.referer || value.refererUrl || defaults.refererUrl || null;
-    const pageTitle = String(value.pageTitle || value.title || value.vod_name || defaults.pageTitle || '').trim() || null;
+    const refererUrl = pickText(value.pageUrl, value.referer, value.refererUrl, defaults.refererUrl);
+    const pageTitle = pickText(value.pageTitle, value.title, value.vod_name, defaults.pageTitle);
     const cutValue = value.cutRanges ?? value.ffmpegCutRanges ?? value.cuts ?? value.cut;
     const cutRanges = cutValue == null ? (defaults.cutRanges || []) : normalizeCutRanges(cutValue);
-    return { refererUrl, pageTitle, cutRanges };
+    const naming = extractNamingMeta(value, { allowGenericOrder });
+    const animeTitle = naming.animeName ?? defaults.animeTitle ?? null;
+    const episodeTitle = naming.episodeName ?? defaults.episodeTitle ?? null;
+    const episodeNumber = naming.episodeNumber ?? defaults.episodeNumber ?? null;
+    return { refererUrl, pageTitle, cutRanges, animeTitle, episodeTitle, episodeNumber };
 }
 
 function normalizeModSource(value, defaults = {}) {
@@ -61,14 +75,21 @@ function normalizeModSource(value, defaults = {}) {
     }
     const mediaUrl = String(value.url || value.mediaUrl || '').trim();
     if (!mediaUrl) throw new Error('插件线路对象中缺少 url/mediaUrl');
-    return { mediaUrl, ...getModMetadata(value, defaults) };
+    return { mediaUrl, ...getModMetadata(value, defaults, { allowGenericOrder: false }) };
 }
 
 function normalizeModResult(result) {
     if (result == null) throw new Error('插件返回空结果');
 
     let values;
-    let defaults = { refererUrl: null, pageTitle: null, cutRanges: [] };
+    let defaults = {
+        refererUrl: null,
+        pageTitle: null,
+        cutRanges: [],
+        animeTitle: null,
+        episodeTitle: null,
+        episodeNumber: null
+    };
     if (typeof result === 'string') {
         values = [result];
     } else if (Array.isArray(result)) {
