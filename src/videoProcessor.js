@@ -4,6 +4,7 @@ const path = require('path');
 const { spawn } = require('child_process');
 const { API_DEFAULT_RESOLUTION, RESOLUTION_PRESETS } = require('./config');
 const { createProgressLimiter } = require('./utils/progress');
+const { logFfmpegStderr, createFfmpegStderrLogger, sanitizeFfmpegError } = require('./utils/ffmpegLog');
 const { throwIfAborted } = require('./utils/abort');
 const { parseTimeToSeconds } = require('./modLoader');
 
@@ -54,7 +55,7 @@ const buildCompressOutputOptions = (profile) => {
 const probeDuration = (inputPath) => new Promise((resolve) => {
     ffmpeg.ffprobe(inputPath, (error, metadata) => {
         if (error) {
-            console.error(`[FFprobe] 获取时长失败: ${error.message || error}`);
+            console.error(`[FFprobe] 获取时长失败: ${sanitizeFfmpegError(error).message}`);
             resolve(null);
             return;
         }
@@ -102,6 +103,8 @@ const runFfmpegSave = (cmd, outputPath, serverState, onProgress) => new Promise(
     const onAbort = () => cmd.kill('SIGKILL');
     signal?.addEventListener('abort', onAbort, { once: true });
     serverState.ffmpegCommand = cmd;
+    // fluent-ffmpeg needs unprefixed key=value progress lines.
+    cmd.outputOptions(['-hide_banner']);
     cmd.on('progress', (progress) => {
         if (onProgress) onProgress(progress);
     });
@@ -109,16 +112,16 @@ const runFfmpegSave = (cmd, outputPath, serverState, onProgress) => new Promise(
         console.log(`[FFmpeg] ${commandLine}`);
         if (signal?.aborted) cmd.kill('SIGKILL');
     });
-    cmd.on('stderr', (line) => console.log('[FFmpeg stderr]', line));
+    cmd.on('stderr', logFfmpegStderr);
     cmd.on('end', () => {
         signal?.removeEventListener('abort', onAbort);
         if (serverState.ffmpegCommand === cmd) serverState.ffmpegCommand = null;
         resolve();
     });
-    cmd.on('error', (error) => {
+    cmd.on('error', (error, stdout, stderr) => {
         signal?.removeEventListener('abort', onAbort);
         if (serverState.ffmpegCommand === cmd) serverState.ffmpegCommand = null;
-        reject(error);
+        reject(sanitizeFfmpegError(error, stderr));
     });
     cmd.save(outputPath);
 });
@@ -136,22 +139,23 @@ const concatSegments = async (segmentPaths, tempDir, outPath, serverState) => {
         const abortSignal = serverState.abortController?.signal;
         const proc = spawn('ffmpeg', [
             '-y',
+            '-hide_banner', '-loglevel', 'level+info',
             '-f', 'concat',
             '-safe', '0',
             '-i', 'list.txt',
             '-c', 'copy',
             outPath
         ], { cwd: tempDir });
-        let stderr = '';
+        const stderrLogger = createFfmpegStderrLogger();
         const onAbort = () => proc.kill('SIGKILL');
         abortSignal?.addEventListener('abort', onAbort, { once: true });
 
         proc.stderr.on('data', (chunk) => {
-            stderr += chunk.toString();
-            console.log('[FFmpeg stderr]', chunk.toString().trimEnd());
+            stderrLogger.write(chunk);
         });
         proc.on('error', (error) => { abortSignal?.removeEventListener('abort', onAbort); reject(error); });
         proc.on('close', (code, signal) => {
+            stderrLogger.flush();
             abortSignal?.removeEventListener('abort', onAbort);
             if (serverState.ffmpegCommand === proc) serverState.ffmpegCommand = null;
             if (code === 0) {
@@ -159,7 +163,7 @@ const concatSegments = async (segmentPaths, tempDir, outPath, serverState) => {
                 return;
             }
             const reason = signal ? `signal=${signal}` : `code=${code}`;
-            reject(new Error(`ffmpeg 拼接裁剪片段失败 (${reason})\n${stderr}`));
+            reject(sanitizeFfmpegError(new Error(`ffmpeg 拼接裁剪片段失败 (${reason})`), stderrLogger.summary()));
         });
 
         serverState.ffmpegCommand = proc;

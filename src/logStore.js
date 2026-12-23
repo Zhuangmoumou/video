@@ -8,6 +8,7 @@ const path = require('path');
 const readline = require('readline');
 const crypto = require('crypto');
 const { DATA_DIR } = require('./config');
+const { cleanLogRecord, progressDetails, canMergeProgress, compactRecords } = require('./utils/logPresentation');
 
 async function *reverseLines(file, start, end) {
     const handle = await fs.promises.open(file, 'r');
@@ -44,6 +45,8 @@ function createLogStore(limit = 85, taskStore = null) {
     let ordinal = 0;
     let chain = Promise.resolve();
     let failure = null;
+    let pendingProgress = null;
+    let lastProgress = null;
     const activeTasks = new Set();
     let readers = 0;
     let pruning = null;
@@ -60,8 +63,11 @@ function createLogStore(limit = 85, taskStore = null) {
     };
 
     async function flush() {
+        commitProgress();
+        const end = { file: fileName(), offset };
         await chain;
         if (failure) throw failure;
+        return end;
     }
 
     function prune() {
@@ -80,21 +86,9 @@ function createLogStore(limit = 85, taskStore = null) {
         return pruning;
     }
 
-    const add = (type, args) => {
-        const message = args.map(formatArg).join(' ');
-        const isProgress = message.includes('[进程]');
-        const cleanMessage = message.replace('[进程] ', '');
-        const now = new Date();
-        const pad = (n) => String(n).padStart(2, '0');
-        const time = `${pad(now.getMonth() + 1)}/${pad(now.getDate())} ${pad(now.getHours())}:${pad(now.getMinutes())}`;
-        const line = `[${time}] [${type}] ${isProgress ? '⏳进度: ' : ''}${cleanMessage}`;
-        if (isProgress && entries.at(-1)?.includes('⏳进度:')) entries[entries.length - 1] = line;
-        else entries.push(line);
-        while (entries.length > limit) entries.shift();
-        const context = taskStore?.context.getStore() || {};
-        const record = { id: `${prefix}:${++ordinal}`, time: now.toISOString(), level: type,
-            taskId: context.taskId || null, code: context.code || null, message, raw: line };
-        const data = JSON.stringify(record) + '\n';
+    function persist(record) {
+        const { startCursor, cursor: endCursor, pending, ...stored } = record;
+        const data = JSON.stringify(stored) + '\n';
         const bytes = Buffer.byteLength(data);
         if (offset && offset + bytes > 10 * 1024 * 1024) {
             segment++; offset = 0;
@@ -104,11 +98,55 @@ function createLogStore(limit = 85, taskStore = null) {
         record.startCursor = cursor(file, offset);
         offset += bytes;
         record.cursor = cursor(file, offset);
+        delete record.pending;
         chain = chain.then(() => fs.appendFile(path.join(directory, file), data, { mode: 0o600 })).catch((error) => {
             if (!failure) process.stderr.write(`[Log store] ${error.message}\n`);
             failure = error;
         });
-        records.push(record);
+    }
+
+    function commitProgress() {
+        if (!pendingProgress) return;
+        const record = pendingProgress;
+        pendingProgress = null;
+        persist(record);
+    }
+
+    const add = (type, args) => {
+        const message = args.map(formatArg).join(' ');
+        const isProgress = message.includes('[进程]');
+        const cleanMessage = message.replace('[进程] ', '');
+        const now = new Date();
+        const pad = (n) => String(n).padStart(2, '0');
+        const time = `${pad(now.getMonth() + 1)}/${pad(now.getDate())} ${pad(now.getHours())}:${pad(now.getMinutes())}`;
+        const line = `[${time}] [${type}] ${isProgress ? '⏳进度: ' : ''}${cleanMessage}`;
+        const context = taskStore?.context.getStore() || {};
+        const record = cleanLogRecord({ id: `${prefix}:${++ordinal}`, time: now.toISOString(), level: type,
+            taskId: context.taskId || null, code: context.code ?? null, message, raw: line });
+        if (!record) return;
+        const progress = progressDetails(record);
+        if (progress) {
+            const previous = progressDetails(lastProgress);
+            record.progressGroup = previous && previous.key === progress.key && progress.percent >= previous.percent
+                ? lastProgress.progressGroup : record.id;
+            if (pendingProgress && !canMergeProgress(pendingProgress, record)) commitProgress();
+            pendingProgress = record;
+            lastProgress = record;
+            // Live progress is not a durable record yet; its cursor points to the committed end.
+            record.startCursor = record.cursor = cursor(fileName(), offset);
+            record.pending = true;
+        } else {
+            commitProgress();
+            lastProgress = null;
+            persist(record);
+        }
+        const previous = records.at(-1);
+        const merge = canMergeProgress(previous, record);
+        if (merge && entries.at(-1) === previous.raw) entries[entries.length - 1] = record.raw;
+        else entries.push(record.raw);
+        while (entries.length > limit) entries.shift();
+        if (merge) records[records.length - 1] = record;
+        else records.push(record);
         while (records.length > 256) records.shift();
         taskStore?.publish('logs', 'log.append', record, record.taskId);
     };
@@ -119,11 +157,11 @@ function createLogStore(limit = 85, taskStore = null) {
         const taskIds = new Set(options.taskIds || []);
         const matches = (record) => (!options.taskId || record.taskId === options.taskId)
             && (!taskIds.size || taskIds.has(record.taskId)) && (!options.level || record.level === options.level);
-        await flush();
+        const committedEnd = await flush();
         const files = (await fs.readdir(directory)).filter((file) => /^[a-zA-Z0-9-]+\.jsonl$/.test(file)).sort();
         const after = decode(options.after);
         const before = decode(options.before);
-        const until = decode(options.until) || { file: fileName(), offset };
+        const until = decode(options.until) || committedEnd;
         const requested = [after, before, decode(options.until)].filter(Boolean);
         const truncated = requested.some((position) => !files.includes(position.file));
         const count = Math.max(1, Math.min(500, Number(options.limit) || 100));
@@ -133,61 +171,49 @@ function createLogStore(limit = 85, taskStore = null) {
         let foundBytes = 0;
         let more = false;
         let lastScanned = null;
-        if (backward) {
-            for (const file of [...files].reverse()) {
-                if (file > until.file || before && file > before.file) continue;
-                if (after && file < after.file) break;
+        async function *scan() {
+            for (const file of backward ? [...files].reverse() : files) {
+                if (file > until.file || before && file > before.file) { if (backward) continue; else break; }
+                if (after && file < after.file) { if (backward) break; else continue; }
                 const stat = await fs.stat(path.join(directory, file));
                 const start = after?.file === file ? Math.min(after.offset, stat.size) : 0;
                 let end = file === until.file ? Math.min(stat.size, until.offset) : stat.size;
                 if (before?.file === file) end = Math.min(end, before.offset);
                 if (end <= start) continue;
-                for await (const line of reverseLines(path.join(directory, file), start, end)) {
-                    let record;
-                    try { record = JSON.parse(line.line); } catch (_) { continue; }
-                    if (!matches(record)) continue;
-                    record.startCursor = cursor(file, line.start); record.cursor = cursor(file, line.end);
-                    const bytes = Buffer.byteLength(JSON.stringify(record));
-                    if (found.length && (found.length >= count || foundBytes + bytes > maxBytes)) { more = true; break; }
-                    found.push({ record, bytes }); foundBytes += bytes;
+                if (backward) {
+                    for await (const line of reverseLines(path.join(directory, file), start, end)) {
+                        lastScanned = cursor(file, line.start);
+                        let record;
+                        try { record = JSON.parse(line.line); } catch (_) { continue; }
+                        yield { ...record, startCursor: lastScanned, cursor: cursor(file, line.end) };
+                    }
+                    continue;
                 }
-                if (more) break;
+                const stream = fs.createReadStream(path.join(directory, file), { start, end: end - 1 });
+                const lines = readline.createInterface({ input: stream, crlfDelay: Infinity });
+                let position = start;
+                try {
+                    for await (const line of lines) {
+                        const lineStart = position;
+                        position += Buffer.byteLength(line) + 1;
+                        lastScanned = cursor(file, position);
+                        let record;
+                        try { record = JSON.parse(line); } catch (_) { continue; }
+                        yield { ...record, startCursor: cursor(file, lineStart), cursor: lastScanned };
+                    }
+                } finally { lines.close(); stream.destroy(); }
             }
-            found.reverse();
-            return { entries: found.map(({ record }) => record), hasMore: more, truncated,
-                nextCursor: found[0]?.record.startCursor || null, endCursor: cursor(until.file, until.offset) };
         }
-        for (const file of files) {
-            if (after && file < after.file) continue;
-            if (file > until.file || (before && file > before.file)) break;
-            const stat = await fs.stat(path.join(directory, file));
-            const start = after?.file === file ? Math.min(after.offset, stat.size) : 0;
-            let end = stat.size;
-            if (file === until.file) end = Math.min(end, until.offset);
-            if (before?.file === file) end = Math.min(end, before.offset);
-            if (end <= start) continue;
-            const stream = fs.createReadStream(path.join(directory, file), { start, end: end - 1 });
-            const lines = readline.createInterface({ input: stream, crlfDelay: Infinity });
-            let position = start;
-            try {
-                for await (const line of lines) {
-                    const lineStart = position;
-                    position += Buffer.byteLength(line) + 1;
-                    lastScanned = cursor(file, position);
-                    let record;
-                    try { record = JSON.parse(line); } catch (_) { continue; }
-                    if (!matches(record)) continue;
-                    record.startCursor = cursor(file, lineStart);
-                    record.cursor = lastScanned;
-                    const bytes = Buffer.byteLength(JSON.stringify(record));
-                    if (found.length && (found.length >= count || foundBytes + bytes > maxBytes)) { more = true; break; }
-                    found.push({ record, bytes }); foundBytes += bytes;
-                }
-            } finally { lines.close(); stream.destroy(); }
-            if (!backward && more) break;
+        // Group before filtering so intervening tasks, phases and issues remain boundaries.
+        for await (const record of compactRecords(scan(), backward)) {
+            if (!matches(record)) continue;
+            const bytes = Buffer.byteLength(JSON.stringify(record));
+            if (found.length && (found.length >= count || foundBytes + bytes > maxBytes)) { more = true; break; }
+            found.push({ record, bytes }); foundBytes += bytes;
         }
+        if (backward) found.reverse();
         return { entries: found.map(({ record }) => record), hasMore: more, truncated,
-            nextCursor: backward ? found[0]?.record.startCursor || null : found.at(-1)?.record.cursor || lastScanned,
+            nextCursor: (backward ? found[0]?.record.startCursor : found.at(-1)?.record.cursor) || lastScanned,
             endCursor: cursor(until.file, until.offset), error: failure?.message || null };
     }
 
@@ -200,8 +226,8 @@ function createLogStore(limit = 85, taskStore = null) {
         readers++;
         try {
         await pruning;
-        await flush();
-        const end = cursor(fileName(), offset);
+        const committedEnd = await flush();
+        const end = cursor(committedEnd.file, committedEnd.offset);
         const name = `logs-${crypto.randomUUID()}.${options.format === 'jsonl' ? 'jsonl' : 'txt'}`;
         const target = path.join(outputDirectory, 'logs', name);
         await fs.ensureDir(path.dirname(target));
@@ -228,7 +254,11 @@ function createLogStore(limit = 85, taskStore = null) {
         snapshot: () => records.slice(-100),
         setActiveTask(id, active) {
             if (active) activeTasks.add(id);
-            else { activeTasks.delete(id); prune().catch((error) => process.stderr.write(`[Log retention] ${error.message}\n`)); }
+            else {
+                if (pendingProgress?.taskId === id) commitProgress();
+                activeTasks.delete(id);
+                prune().catch((error) => process.stderr.write(`[Log retention] ${error.message}\n`));
+            }
         },
         clearProgress: () => {
             for (let i = entries.length - 1; i >= 0; i--) {

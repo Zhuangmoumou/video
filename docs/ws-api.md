@@ -76,13 +76,13 @@
 {"jsonrpc":"2.0","method":"event","params":{"instanceId":"<instance-id>","seq":151,"topic":"tasks","type":"task.updated","taskId":"<task-id>","at":1799956801000,"data":{}}}
 ```
 
-每条连接的业务推送共用最多每秒 5 次的发送预算。进度变化、阶段切换和任务结果优先使用可用的发送时机；200 ms 内连续进度变化合并成最新值。日志搭载在这些通知中发送，只有日志时通常每秒合并一批，错误日志优先发送。没有变化时不发送业务通知。日志记录保留完整内容，在同一个通知中批量发送：
+每条连接的业务推送共用最多每秒 5 次的发送预算。进度变化、阶段切换和任务结果优先使用可用的发送时机；200 ms 内连续进度变化合并成最新值。日志搭载在这些通知中发送，只有日志时通常每秒合并一批，错误日志优先发送。没有变化时不发送业务通知。日志事件在同一个通知中批量发送：
 
 ```json
 {"jsonrpc":"2.0","method":"events","params":{"events":[{"instanceId":"<instance-id>","seq":152,"topic":"logs","type":"log.append","taskId":"<task-id>","at":1799956801000,"data":{}}]}}
 ```
 
-批量中的事件按 `seq` 递增，客户端逐条处理并在整批结束后保存游标。优先通知同时带上此前等待发送的日志，避免游标越过尚未收到的记录。较大的批次分到后续发送时机，仍遵守连接的总预算。普通进度会合并中间值，完整日志的保存、翻页和导出不受影响。
+批量中的事件按 `seq` 递增，客户端逐条处理并在整批结束后保存游标。优先通知同时带上此前等待发送的日志，避免游标越过尚未收到的记录。较大的批次分到后续发送时机，仍遵守连接的总预算。任务进度推送合并中间值；日志历史的过滤和合并规则见下文。
 
 常见类型包括 `task.accepted`、`task.updated`、`task.output`、`task.completed` / `task.failed` / `task.cancelled`、`task.sourceFailed`、`server.summary`、`log.append`、`file.created`、`file.deleted` 和 `files.cleared`。
 
@@ -118,7 +118,11 @@
 
 ## 完整日志
 
-日志独立写入 `data/logs/*.jsonl`，包含 INFO、WARN、ERROR、DEBUG、FFmpeg 命令和 stderr，以及可用的任务 ID / code。原网页仍使用近期窗口。磁盘日志每段约 10 MiB，默认保留 7 天 / 最多 128 段，执行任务和导出期间不会清理其日志。
+日志独立写入 `data/logs/*.jsonl`，包含 INFO、WARN、ERROR、其他模块的 DEBUG、FFmpeg 命令及其警告和错误，以及可用的任务 ID / code。原网页仍使用近期窗口。磁盘日志每段约 10 MiB，默认保留 7 天 / 最多 128 段，执行任务和导出期间不会清理其日志。
+
+FFmpeg 版本、配置、编码器统计和普通帧输出等 stderr 不再写入日志或推送。警告和错误逐行保留；失败摘要保留有用诊断，避免再次输出整段 stderr。已有磁盘日志在翻页和导出时采用相同的清理规则，原文件保持原有字节位置。
+
+连续的同任务、同阶段、同裁剪片段进度只保存最新值。任务切换、阶段切换、百分比回退及普通日志、警告和错误都会结束当前合并组。实时进度仍持续推送，`progressGroup` 标识可合并的进度组；尚未落盘的进度带 `pending:true`，`startCursor` 和 `cursor` 均指向当时已提交的日志末尾。下一条不同组的日志、历史读取、导出、任务结束或正常退出会提交最新进度，历史读取返回实际落盘范围。
 
 `logs.tail` 读取最后一页，`logs.read` 支持前后翻页；每页最多 500 条 / 256 KiB。`limit`、`maxBytes`、`taskId`、`taskIds`、`level` 可用于限制和筛选。`taskIds` 接受最多 32 个任务 ID，订阅快照与实时日志使用相同的任务过滤条件。
 
@@ -126,7 +130,7 @@
 {"jsonrpc":"2.0","id":"logs-1","method":"logs.tail","params":{"limit":100}}
 ```
 
-响应有 `entries`、`hasMore`、`nextCursor`、`endCursor` 和 `truncated`。每条记录附带 `startCursor` / `cursor`。向前翻页传 `after:nextCursor`；读取更旧的一页传 `before:nextCursor` 和 `direction:"backward"`。游标指向保留期外的文件时，`truncated` 为 `true`。
+响应有 `entries`、`hasMore`、`nextCursor`、`endCursor` 和 `truncated`。每条记录附带 `startCursor` / `cursor`，合并后的进度范围从最早记录开始、到最新记录结束，可跨日志分段。向前翻页传 `after:nextCursor`；读取更旧的一页传 `before:nextCursor` 和 `direction:"backward"`。页数和字节限制按清理、合并后的记录计算；警告、错误不会合并。游标指向保留期外的文件时，`truncated` 为 `true`。
 
 实时日志通过 `logs` 主题接收。客户端仅在显示日志或服务器日志统计时订阅日志，隐藏时暂停订阅，再打开时通过快照和历史翻页补齐。客户端保留有限的显示窗口，阅读历史时把新日志暂存为更新数量，回到最新时重新读取最新一页。
 
