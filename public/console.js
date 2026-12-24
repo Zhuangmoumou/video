@@ -243,7 +243,7 @@ function renderNamingModes(modes = [], defaultMode = 'default') {
         ? modes
         : [
             { id: 'default', label: '默认命名' },
-            { id: 'anime', label: '番剧名-集名-集数' }
+            { id: 'anime', label: '番剧名-集数-集名' }
         ];
     state.namingModes = list;
     els.namingSelect.innerHTML = list

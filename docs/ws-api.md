@@ -38,7 +38,7 @@
 
 `url` / `input` 支持单个输入和逗号队列。`code` 可选，省略时服务器生成；它是展示编号，稳定身份使用返回的 UUID `taskId`。`file` 的规则与原接口相同：不带 `.mp4`，多个名字用逗号分隔。省略 `resolution` 使用 `api-default`（320×170）。
 
-可选命名能力：传入 `naming: "anime"`（也可通过服务端 `config.json` 的 `"naming": "anime"` 或环境变量 `VIDEO_NAMING_MODE=anime` 设为默认；未指定显式 `file` 时生效）时，成品按 `番剧名-集名-集数.mp4` 保存，自动过滤跨平台非法字符、集名去重、集数两位补零（如 `01`）并限制 UTF-8 字节长度。支持在顶层或 `items[i]` 中可选透传 `animeName`、`episodeName`、`episodeNumber`，缺省字段由插件解析补齐。`naming` 和元数据字段同时参与 `requestKey` 幂等参数校验。
+可选命名能力：传入 `naming: "anime"`（也可通过服务端 `config.json` 的 `"naming": "anime"` 或环境变量 `VIDEO_NAMING_MODE=anime` 设为默认；未指定显式 `file` 时生效）时，成品按 `番剧名-集数-集名.mp4` 保存，自动过滤跨平台非法字符、集名去重、集数两位补零（如 `01`）并限制 UTF-8 字节长度。支持在顶层或 `items[i]` 中可选透传 `animeName`、`episodeName`、`episodeNumber`，缺省字段由插件解析补齐。`naming` 和元数据字段同时参与 `requestKey` 幂等参数校验。
 
 `task.submitBatch` 与 `task.submit` 都接受 `items`，允许批量使用不同插件、分辨率和命名选项：
 

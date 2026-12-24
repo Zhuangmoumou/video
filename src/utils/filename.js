@@ -283,7 +283,7 @@ function truncateUtf8(value, maxBytes) {
 }
 
 function fitPartsToBytes(parts, maxBytes) {
-    // parts: [{ key, text }]，按原顺序以 '-' 拼接；优先保住末尾集数，避免多集截断后撞名
+    // parts: [{ key, text }]，按原顺序以 '-' 拼接；优先保住集数，避免多集截断后撞名或破坏排序
     const nonEmpty = parts.filter((item) => item.text);
     if (!nonEmpty.length) return '';
     const joined = nonEmpty.map((item) => item.text).join('-');
@@ -386,8 +386,8 @@ function buildAnimeFileName({
     if (anime || epName) {
         base = fitPartsToBytes([
             { key: 'animeName', text: anime },
-            { key: 'episodeName', text: epName },
-            { key: 'episodeNumber', text: epNum }
+            { key: 'episodeNumber', text: epNum },
+            { key: 'episodeName', text: epName }
         ], maxBaseBytes);
     } else {
         const cleanPageTitle = sanitizeFileNameSegment(pageTitle);

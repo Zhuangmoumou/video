@@ -100,7 +100,7 @@ return {
 | `urls` 或 `mediaUrls` | 多线路时是 | 按优先级排列的下载线路数组，元素可为 URL 字符串或线路对象 |
 | `pageUrl` / `referer` / `refererUrl` | 否 | 下载时的 Referer/Origin 来源页 |
 | `pageTitle` / `title` / `vod_name` | 否 | 视频标题；打印到任务日志，并作为完成响应里的 `title` 字段回传。三个别名按此优先级取首个非空值，**只需返回其中一个** |
-| `animeTitle` / `episodeTitle` / `episodeNumber` | 否 | 结构化番剧名、集名、集数（兼容 `videoTitle`/`workTitle`/`episodeOrder`/`epNo`），启用 `naming: "anime"` 时用于生成 `番剧名-集名-集数.mp4` |
+| `animeTitle` / `episodeTitle` / `episodeNumber` | 否 | 结构化番剧名、集名、集数（兼容 `videoTitle`/`workTitle`/`episodeOrder`/`epNo`），启用 `naming: "anime"` 时用于生成 `番剧名-集数-集名.mp4` |
 | `cutRanges` | 否 | 压缩时删除的片段数组，如 `[{ "start": 364, "end": 384 }]`；也支持 `MM:SS` / `HH:MM:SS` 字符串 |
 
 其它字段可自行附加（便于调试），主程序会保留在内部 meta 中，但不保证对外暴露。

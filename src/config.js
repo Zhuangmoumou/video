@@ -118,7 +118,7 @@ async function getDefaultNamingMode() {
 
 const getUiNamingOptions = () => [
     { id: 'default', label: '默认命名', description: '沿用编号、自定义 file 或 URL 片段命名' },
-    { id: 'anime', label: '番剧名-集名-集数', description: '自动按 番剧名-集名-集数 命名保存，过滤非法字符并补零' }
+    { id: 'anime', label: '番剧名-集数-集名', description: '自动按 番剧名-集数-集名 命名保存，过滤非法字符并补零' }
 ];
 
 module.exports = {
