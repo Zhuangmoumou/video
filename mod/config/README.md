@@ -9,28 +9,45 @@
 ```json
 {
     "accessToken": "浏览器登录后取得的 accessToken",
+    "refreshToken": "浏览器登录后取得的 refreshToken",
+    "expireTime": "",
     "cookie": "name=value; another=value",
     "userAgent": ""
 }
 ```
 
 - `accessToken`：Sorani 播放接口使用的 Bearer 令牌，可填写令牌本身或完整的 `Bearer ...` 值。目前站点的登录态主要通过此字段传递，只有 Cookie 通常不能完成认证。
+- `refreshToken`：自动续期使用的刷新令牌，建议和 `accessToken` 一起从站点保存的登录信息中取得。留空时保持手动更新访问令牌的行为。
+- `expireTime`：站点保存的访问令牌到期时间，建议原样复制。优先使用访问令牌 JWT 的 `exp`；其他令牌支持 Unix 秒、毫秒或日期字符串。Sorani 不带时区的日期按北京时间解析，不受服务器时区影响。
 - `cookie`：可选的 Cookie 请求头，多个值用 `; ` 分隔。可以带 `Cookie:` 前缀。不要粘贴响应头 `Set-Cookie` 或整个浏览器导出文件。
 - `userAgent`：可选，需要沿用浏览器请求头时填写；留空使用插件默认值。
 
 取得 `accessToken`：在浏览器登录 Sorani 后，打开开发者工具的 Network（网络），找到 `api.sorani.cc` 的播放请求（路径包含 `/api/video/episode/` 和 `/play`），复制 Request Headers 中的 `Authorization` 值。需要 Cookie 时，同样复制该请求的 `Cookie` 值。
 
-也可以在 Sorani 页面开发者工具的 Console（控制台）执行以下代码，读取站点保存的访问令牌：
+也可以在 Sorani 页面开发者工具的 Console（控制台）执行以下代码，读取站点保存的三项登录信息：
 
 ```js
-JSON.parse(localStorage.getItem('sorani_auth_token') || sessionStorage.getItem('sorani_auth_token') || '{}').accessToken
+(() => {
+    const token = JSON.parse(localStorage.getItem('sorani_auth_token') || sessionStorage.getItem('sorani_auth_token') || '{}');
+    return {
+        accessToken: token.accessToken || '',
+        refreshToken: token.refreshToken || '',
+        expireTime: token.expireTime || ''
+    };
+})()
 ```
 
-插件在每次搜索、分集查询或下载解析开始时重新读取配置，修改配置后下一次操作即可生效。配置文件不存在或字段为空时使用匿名请求；JSON 格式错误会直接提示。令牌过期后需要重新登录站点并更新 `accessToken`，插件不会自动续期。
+每次搜索、分集查询或下载解析开始时重新读取配置并检查到期时间。访问令牌剩余时间不超过 5 分钟、已经过期，或者无法判断到期时间时，会使用 `refreshToken` 自动续期。并发操作共用一次刷新请求，成功后将新的 `accessToken`、`refreshToken` 和 `expireTime` 原子写回配置，其余字段保留。
 
-凭据只用于 Sorani 站点及 API 请求，不会放入插件返回结果，也不会传给媒体 CDN。遇到“请先登录”或 401 时会立即提示更新配置，不会反复重试登录请求。
+修改配置后下一次操作即可生效。配置文件不存在或没有凭据时使用匿名请求；JSON 格式错误会直接提示。没有 `refreshToken` 时仍需手动更新 `accessToken`。刷新令牌已过期或被拒绝时，需要重新登录并更新凭据。
 
-直接调用插件时，也可以通过 `options.accessToken`、`options.cookie` 和 `options.userAgent` 覆盖文件中的对应字段；传空字符串可清空该字段。这些是插件函数参数，不是下载任务 HTTP API 的参数。
+遇到“请先登录”或 401 时，每次操作最多补刷一次并重试认证失败的请求。暂时性刷新失败会退避 30 秒；访问令牌仍有效时继续使用它，否则返回可读错误。
+
+配置目录需要可写。保存失败时不会清空配置，已签发的新凭据会暂存在内存中，下一次操作先重试保存，避免再次使用可能已失效的旧刷新令牌。
+
+凭据只用于 Sorani 站点及 API 请求，不会放入插件返回结果，也不会传给媒体 CDN。
+
+直接调用插件时，也可以通过 `options.accessToken`、`options.cookie` 和 `options.userAgent` 覆盖文件中的对应字段；传空字符串可清空该字段。显式传入 `options.accessToken` 时以该值为准，跳过配置文件的自动续期。这些是插件函数参数，不是下载任务 HTTP API 的参数。
 
 ## 白鸟社登录配置
 
@@ -85,3 +102,5 @@ JSON.parse(localStorage.getItem('sorani_auth_token') || sessionStorage.getItem('
 也可以把本地已验证成功的配置文件全文复制到对应 Secret，Cookie 数组格式同样支持。未设置的插件 Secret 会跳过；已设置但 JSON 格式错误时工作流会在启动前失败。写入文件仅允许当前用户读写，日志不会输出配置内容。
 
 更新 Secret 后需要重新运行工作流，运行中的任务不会自动同步 GitHub Secrets。Cookie 或 Token 过期时，先更新对应 Secret，再启动新任务。
+
+Sorani 自动续期只回写当前运行环境的配置文件，不会同步更新 GitHub Secrets。刷新令牌轮换后，启动新的工作流应使用最新配置更新 `SORANI_CONFIG_JSON`。

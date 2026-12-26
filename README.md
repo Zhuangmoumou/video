@@ -432,7 +432,7 @@ curl -N -H 'Content-Type: application/json' \
 | `sorani` | `mod/sorani.js` | www.sorani.net 搜索、分集编号及 AES-128 加密 m3u8 下载解析 |
 | `bainiaoshe` | `mod/bainiaoshe.js` | 白鸟社动画搜索、分集编号和播放直链，优先 MP4 并保留备用线路；播放需登录 |
 
-插件的配置和辅助文件统一放在 `mod/config/`。Sorani 登录时，将 `mod/config/sorani.example.json` 复制为 `mod/config/sorani.json`，填写 `accessToken`，按需填写 `cookie` 和 `userAgent`。实际配置由 Git 忽略，修改后下次操作生效；令牌获取方式见 [插件配置说明](mod/config/README.md)。
+插件的配置和辅助文件统一放在 `mod/config/`。Sorani 登录时，将 `mod/config/sorani.example.json` 复制为 `mod/config/sorani.json`，填写 `accessToken`、`refreshToken` 和 `expireTime`，按需填写 `cookie` 和 `userAgent`。配置了刷新令牌时，每次搜索、分集查询或下载解析前会检查到期时间，提前 5 分钟自动续期并保存新凭据。实际配置由 Git 忽略，修改后下次操作生效；令牌获取方式见 [插件配置说明](mod/config/README.md)。
 
 白鸟社使用 `mod/config/bainiaoshe.json`，格式参考 `bainiaoshe.example.json`。下载示例：`{ "url": "JMS_ANM_2921-1", "code": 1, "mod": "bainiaoshe" }`。后缀为从 1 开始的列表序号，包含 SP；省略后缀取第 1 集。站点详情使用弹层，搜索结果的 URL 会打开对应站内搜索页，下载请使用分集返回的 `id` / `input`。
 

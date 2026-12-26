@@ -18,12 +18,13 @@
  *   node mod/sorani.js 4634-1
  *
  * 登录凭据：mod/config/sorani.json（参见同目录的 sorani.example.json）。
+ * 配置 refreshToken 后，每次操作前检查过期时间并自动续期。
  */
 
-const fs = require('node:fs/promises');
 const path = require('node:path');
 const axios = require('axios');
 const { getAxiosProxyConfig } = require('../src/download/mp4');
+const { createSoraniAuth } = require('./lib/soraniAuth');
 
 const SITE = 'https://www.sorani.net';
 const API_BASE = 'https://api.sorani.cc/sorani-cms';
@@ -47,51 +48,23 @@ const http = axios.create({
     validateStatus: (status) => status >= 200 && status < 500,
 });
 
-async function getRequestOptions(options) {
-    throwIfAborted(options.signal);
-    let raw;
-    try {
-        raw = await fs.readFile(CONFIG_FILE, 'utf8');
-    } catch (error) {
-        if (error.code !== 'ENOENT') {
-            throw new Error(`无法读取 ${CONFIG_LABEL}（${error.code || '未知错误'}）`);
-        }
-    }
-    let config = {};
-    if (raw !== undefined) {
-        try {
-            config = JSON.parse(raw.replace(/^\uFEFF/, ''));
-        } catch (_) {
-            // JSON.parse 的原始错误可能包含凭据片段，不向日志转发。
-            throw new Error(`${CONFIG_LABEL} 不是有效的 JSON`);
-        }
-        if (!config || typeof config !== 'object' || Array.isArray(config)) {
-            throw new Error(`${CONFIG_LABEL} 必须是 JSON 对象`);
-        }
-    }
-    const values = {};
-    for (const key of ['cookie', 'accessToken', 'userAgent']) {
-        const value = options[key] ?? config[key] ?? '';
-        if (typeof value !== 'string' || /[^\t\x20-\x7e\x80-\xff]/.test(value)) {
-            throw new Error(`sorani ${key} 必须是有效的单行 HTTP 请求头字符串，请检查 ${CONFIG_LABEL}`);
-        }
-        values[key] = value.trim();
-    }
-    const headers = { 'User-Agent': values.userAgent || DEFAULT_UA };
-    const cookie = values.cookie.replace(/^Cookie:\s*/i, '');
-    const token = values.accessToken.replace(/^Bearer\s+/i, '');
-    if (cookie) headers.Cookie = cookie;
-    if (token) headers.Authorization = `Bearer ${token}`;
-    throwIfAborted(options.signal);
-    return { signal: options.signal, headers };
-}
+const { getRequestOptions } = createSoraniAuth({
+    configFile: CONFIG_FILE,
+    configLabel: CONFIG_LABEL,
+    refreshUrl: `${API_BASE}/api/auth/refresh`,
+    http,
+    defaultUserAgent: DEFAULT_UA,
+    getProxyConfig: getAxiosProxyConfig,
+    isLoginRequired,
+    createLoginError,
+});
 
 function isLoginRequired(message) {
     return /请先登录|未登录|登录.{0,12}(?:过期|失效)|(?:token|令牌|凭据|会话).{0,24}(?:过期|失效|无效|expired|invalid)|unauthori[sz]ed|not\s+logged\s+in|login\s+required/i.test(String(message || ''));
 }
 
 function createLoginError() {
-    const error = new Error(`sorani 需要登录或登录凭据已失效，请在 ${CONFIG_LABEL} 中填写或更新 accessToken；Cookie 可通过 cookie 字段传入`);
+    const error = new Error(`sorani 需要登录或登录凭据已失效，请重新登录并更新 ${CONFIG_LABEL} 中的 accessToken；自动续期还需要有效的 refreshToken`);
     error.code = 'SORANI_AUTH_REQUIRED';
     return error;
 }
@@ -303,10 +276,31 @@ function unwrapApi(payload, label) {
         throw new Error(`${label}: ${msg}`);
     }
 
-    return payload.data !== undefined ? payload.data : payload;
+    const data = payload.data !== undefined ? payload.data : payload;
+    if (isLoginRequired(data?.message || data?.msg)) throw createLoginError();
+    return data;
 }
 
-async function apiGet(pathname, { retries = 2, signal, headers } = {}) {
+async function withAuthRetry(request, requestOptions) {
+    const { signal, headers, refreshAuth } = requestOptions;
+    const failedToken = headers?.Authorization?.replace(/^Bearer\s+/i, '');
+    throwIfAborted(signal);
+    try {
+        return await request();
+    } catch (error) {
+        throwIfAborted(signal);
+        if (error?.code !== 'SORANI_AUTH_REQUIRED' || !refreshAuth) throw error;
+        if (!await refreshAuth(failedToken)) throw error;
+        throwIfAborted(signal);
+        return request();
+    }
+}
+
+async function apiGet(pathname, requestOptions = {}) {
+    return withAuthRetry(() => apiGetOnce(pathname, requestOptions), requestOptions);
+}
+
+async function apiGetOnce(pathname, { retries = 2, signal, headers } = {}) {
     const url = `${API_BASE}${pathname.startsWith('/') ? pathname : `/${pathname}`}`;
     let lastError;
 
@@ -631,6 +625,10 @@ function buildSearchSources(keyword, limit) {
 }
 
 async function fetchSearchSource(source, keyword, requestOptions) {
+    return withAuthRetry(() => fetchSearchSourceOnce(source, keyword, requestOptions), requestOptions);
+}
+
+async function fetchSearchSourceOnce(source, keyword, requestOptions) {
     const { response, body } = await fetchTextWithTimeout(source.url, {
         signal: requestOptions.signal,
         headers: {
@@ -644,6 +642,11 @@ async function fetchSearchSource(source, keyword, requestOptions) {
         },
     });
     if (response.status === 401) throw createLoginError();
+    if (response.status === 403) {
+        let payload;
+        try { payload = JSON.parse(body); } catch (_) {}
+        if (isLoginRequired(payload?.message || payload?.msg || payload?.data?.message)) throw createLoginError();
+    }
     if (!response.ok) {
         if ([400, 404, 405].includes(response.status)) return [];
         throw new Error(`HTTP ${response.status} ${response.statusText}`);

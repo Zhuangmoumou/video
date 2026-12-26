@@ -23,7 +23,7 @@
 
 插件的配置和辅助文件统一存放在 `mod/config/`，按插件名区分。加载器只扫描 `mod/` 顶层的 `*.js`，不会加载该配置目录；实际配置默认由 Git 忽略，只提交说明和示例模板。各插件负责读取自己的文件，详见 [配置说明](config/README.md)。
 
-Sorani 的登录凭据使用 `mod/config/sorani.json`，支持 `accessToken`、`cookie`、`userAgent`；配置修改在下次操作时生效。
+Sorani 的登录凭据使用 `mod/config/sorani.json`，支持 `accessToken`、`refreshToken`、`expireTime`、`cookie`、`userAgent`；每次操作前检查到期时间，配置刷新令牌后可自动续期。配置修改在下次操作时生效。
 
 ---
 
