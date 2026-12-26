@@ -7,10 +7,10 @@
  * 调试：node mod/bainiaoshe.js JMS_ANM_2921-1
  */
 
-const fs = require('node:fs/promises');
 const path = require('node:path');
 const { validateHeaderValue } = require('node:http');
 const axios = require('axios');
+const { createBainiaosheCookies } = require('./lib/bainiaosheCookies');
 const { getAxiosProxyConfig } = require('../src/download/mp4');
 const { throwIfAborted, isAbortError, sleep } = require('../src/utils/abort');
 
@@ -55,39 +55,10 @@ function cookieHeader(value, pathname = null) {
     return headerValue(cookies.join('; '), 'cookie');
 }
 
-async function requestContext(options) {
-    throwIfAborted(options.signal);
-    let raw;
-    try {
-        raw = await fs.readFile(CONFIG_FILE, 'utf8');
-    } catch (error) {
-        if (error.code !== 'ENOENT') throw new Error(`无法读取 ${CONFIG_LABEL}（${error.code || '未知错误'}）`);
-    }
-    let config = {};
-    if (raw !== undefined) {
-        try {
-            config = JSON.parse(raw.replace(/^\uFEFF/, ''));
-        } catch (_) {
-            throw new Error(`${CONFIG_LABEL} 不是有效的 JSON`);
-        }
-        if (!config || typeof config !== 'object' || Array.isArray(config)) {
-            throw new Error(`${CONFIG_LABEL} 必须是 JSON 对象`);
-        }
-    }
-    const token = headerValue(options.accessToken ?? config.accessToken ?? '', 'accessToken').replace(/^Bearer\s+/i, '');
-    const cookie = options.cookie ?? config.cookie ?? '';
-    cookieHeader(cookie);
-    const headers = {
-        'User-Agent': headerValue(options.userAgent ?? config.userAgent ?? '', 'userAgent') || DEFAULT_UA,
-        Accept: 'application/json',
-        'Accept-Language': 'zh-CN,zh;q=0.9,en;q=0.8',
-        Origin: SITE,
-        Referer: `${SITE}/`,
-    };
-    if (token) headers.Authorization = `Bearer ${token}`;
-    throwIfAborted(options.signal);
-    return { headers, cookie, signal: options.signal };
-}
+const { requestContext } = createBainiaosheCookies({
+    configFile: CONFIG_FILE, configLabel: CONFIG_LABEL, site: SITE, http,
+    cookieHeader, headerValue, defaultUserAgent: DEFAULT_UA, getProxyConfig: getAxiosProxyConfig,
+});
 
 function responseError(response) {
     const payload = response.data;
@@ -117,8 +88,8 @@ async function apiRequest(endpoint, context, { method = 'GET', data } = {}) {
         throwIfAborted(context.signal);
         try {
             const headers = { ...context.headers };
-            const cookie = cookieHeader(context.cookie, new URL(endpoint, SITE).pathname);
-            if (cookie) headers.Cookie = cookie;
+            const cookies = context.cookieFor(new URL(endpoint, SITE).pathname);
+            if (cookies.header) headers.Cookie = cookies.header;
             const response = await http.request({
                 method,
                 url: `${SITE}${endpoint}`,
@@ -127,6 +98,7 @@ async function apiRequest(endpoint, context, { method = 'GET', data } = {}) {
                 signal: context.signal,
                 proxy: getAxiosProxyConfig(),
             });
+            await context.acceptCookies(response.headers?.['set-cookie'], `${SITE}${endpoint}`, cookies.signature);
             const payload = response.data;
             if (response.status < 200 || response.status >= 300) throw responseError(response);
             if (!payload || typeof payload !== 'object' || Array.isArray(payload)) {

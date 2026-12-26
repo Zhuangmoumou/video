@@ -57,6 +57,7 @@
 {
     "accessToken": "",
     "cookie": "",
+    "cookieExpiresAt": "",
     "userAgent": ""
 }
 ```
@@ -71,13 +72,21 @@
 {
     "accessToken": "",
     "cookie": [
-        { "domain": "bainiaoshe.com", "name": "你的登录Cookie名称", "value": "你的值", "path": "/", "session": true }
+        { "domain": "bainiaoshe.com", "name": "jms_session_v1", "value": "你的值", "path": "/", "session": true }
     ],
     "userAgent": ""
 }
 ```
 
-配置在每次操作时重新读取。搜索和分集列表目前支持匿名访问，播放接口要求登录；登录过期、观看额度耗尽或请求受限会给出对应提示。播放请求可能消耗站点观看额度，插件不会自动重试该请求，也不会自动解锁额度。凭据只发给站点 API，不会附在媒体直链中。
+每次搜索、分集查询或下载解析前，插件重新读取配置；存在可用的 `jms_session_v1` 时，先调用 `/api/auth?action=me&platform=desktop` 检查会话。并发操作共用正在进行的检查。服务器在检查和业务请求中返回的 `Set-Cookie` 会合并回原有 Cookie，保留字符串或数组格式及其他配置字段。
+
+`cookieExpiresAt` 由插件按服务器返回的 `Max-Age` 或 `Expires` 自动填写为日期字符串，无需手动设置；它记录 Cookie 的到期时间，不作为跳过会话检查的依据。数组模式同时更新每个 Cookie 的有效期、路径等属性，并处理服务器要求删除的 Cookie。配置写入使用原子替换，文件权限为仅当前用户可读写，配置目录需要可写。
+
+检查遇到暂时性网络错误或 429、502、503、504 时，保留原 Cookie 尝试当前操作，并退避 30 秒；登录失效或 401 时提示重新登录。检查成功但新 Cookie 无法保存时，会先提示写入错误；新值保留在内存中，下次操作先重试保存。业务请求已成功时，Cookie 保存失败只记录提示，不会重发播放请求。
+
+Cookie 续期取决于服务器返回的有效期，不能保证会话无限延期；会话被撤销或服务器不再接受时仍需重新登录。搜索和分集列表目前支持匿名访问，没有会话 Cookie 时跳过检查，原有 Bearer 令牌用法也保留。直接调用插件时，`options.cookie`、`options.accessToken` 可覆盖对应配置，空字符串可清空；显式传入凭据时，更新只用于本次操作，不写回配置文件。
+
+播放接口要求登录；观看额度耗尽或请求受限会给出对应提示。播放请求可能消耗站点观看额度，插件不会自动重试该请求，也不会自动解锁额度。凭据只发给站点 API，不会附在媒体直链中。
 
 ## GitHub Actions 配置
 
@@ -103,4 +112,4 @@
 
 更新 Secret 后需要重新运行工作流，运行中的任务不会自动同步 GitHub Secrets。Cookie 或 Token 过期时，先更新对应 Secret，再启动新任务。
 
-Sorani 自动续期只回写当前运行环境的配置文件，不会同步更新 GitHub Secrets。刷新令牌轮换后，启动新的工作流应使用最新配置更新 `SORANI_CONFIG_JSON`。
+Sorani 令牌续期和白鸟社 Cookie 续期只回写当前运行环境的配置文件，不会同步更新 GitHub Secrets。凭据更新后，启动新的工作流应使用最新配置更新对应 Secret。

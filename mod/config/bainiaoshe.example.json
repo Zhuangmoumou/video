@@ -1,5 +1,6 @@
 {
     "accessToken": "",
     "cookie": "",
+    "cookieExpiresAt": "",
     "userAgent": ""
 }
