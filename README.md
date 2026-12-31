@@ -247,6 +247,8 @@ mod/                     站点解析插件
 ├── mod.md               插件编写规范
 ├── config/              插件配置与辅助文件（实际配置由 Git 忽略）
 │   ├── README.md        配置说明
+│   ├── xifan.example.json  稀饭登录配置模板
+│   ├── mgnacg.example.json  mgnacg 登录配置模板
 │   ├── bainiaoshe.example.json  白鸟社登录配置模板
 │   └── sorani.example.json  Sorani 登录配置模板
 ├── mgnacg.js            默认编号插件
@@ -436,7 +438,11 @@ curl -N -H 'Content-Type: application/json' \
 
 白鸟社使用 `mod/config/bainiaoshe.json`，格式参考 `bainiaoshe.example.json`。配置会话 Cookie 后，每次操作前检查登录状态，自动合并服务器返回的 Cookie 并保存到期时间；支持 Cookie 请求头字符串和 Cookie-Editor 数组，详见 [插件配置说明](mod/config/README.md#白鸟社登录配置)。下载示例：`{ "url": "JMS_ANM_2921-1", "code": 1, "mod": "bainiaoshe" }`。后缀为从 1 开始的列表序号，包含 SP；省略后缀取第 1 集。站点详情使用弹层，搜索结果的 URL 会打开对应站内搜索页，下载请使用分集返回的 `id` / `input`。
 
-通过 GitHub Actions 运行时，在仓库 Actions Secrets 中设置 `SORANI_CONFIG_JSON` 或 `BAINIAOSHE_CONFIG_JSON`，值为对应配置文件的完整 JSON。工作流会在启动服务前写入文件；详见 [GitHub Actions 配置](mod/config/README.md#github-actions-配置)。
+mgnacg 使用 `mod/config/mgnacg.json`，将浏览器续期请求的 `Cookie` 值填入 `refreshCookie`，插件会自动取得访问令牌，并在 API 返回 401 时续期。详见 [mgnacg 登录配置](mod/config/README.md#mgnacg-登录配置)。
+
+稀饭使用 `mod/config/xifan.json`，支持访问令牌和刷新令牌。填写方式见 [稀饭登录配置](mod/config/README.md#稀饭登录配置)。
+
+通过 GitHub Actions 运行时，在仓库 Actions Secrets 中按需设置 `SORANI_CONFIG_JSON`、`BAINIAOSHE_CONFIG_JSON`、`MGNACG_CONFIG_JSON` 或 `XIFAN_CONFIG_JSON`，值为对应配置文件的完整 JSON。工作流会在启动服务前写入文件；详见 [GitHub Actions 配置](mod/config/README.md#github-actions-配置)。
 
 ### 任务解析策略
 

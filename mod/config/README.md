@@ -88,6 +88,32 @@ Cookie 续期取决于服务器返回的有效期，不能保证会话无限延�
 
 播放接口要求登录；观看额度耗尽或请求受限会给出对应提示。播放请求可能消耗站点观看额度，插件不会自动重试该请求，也不会自动解锁额度。凭据只发给站点 API，不会附在媒体直链中。
 
+## mgnacg 登录配置
+
+将 `mgnacg.example.json` 复制为同目录的 `mgnacg.json`。配置自动续期只需填写 `refreshCookie`：
+
+1. 在浏览器登录 `https://mgnacg.com`，打开开发者工具的 Network（网络），刷新页面。
+2. 筛选 `auth/refresh`，选中成功的 `POST /api/v1/auth/refresh` 请求。复制 **Request Headers（请求标头）** 中完整的 `Cookie` 值，填入 `refreshCookie`。
+3. 保存配置后执行一次插件搜索。`accessToken` 可以留空，插件会使用该 Cookie 换取访问令牌并写回文件。配置目录需要可写。
+
+插件只将 `refreshCookie` 发送到续期接口。已有访问令牌时先使用它；业务接口返回 HTTP 401 后，共享同一次续期请求的并发调用会使用新令牌各自重试一次。续期响应带有适用于该接口的 `Set-Cookie` 时，插件会合并到 `refreshCookie` 并与访问令牌一并保存。续期会话失效时，重新登录并更新 `refreshCookie`。
+
+如需手动配置，可将播放 API 请求的 `Authorization` 值填入 `accessToken`（接受 `Bearer` 前缀）。`cookie` 用于普通 API 请求，`userAgent` 可按需填写浏览器的 `User-Agent`。
+
+## 稀饭登录配置
+
+将 `xifan.example.json` 复制为同目录下的 `xifan.json`。在浏览器打开稀饭动漫 Next 的开发者工具，进入「网络」面板后登录。选择发往 `api.xifanacg.com/auth/v1/token` 的成功请求，从响应 JSON 复制以下字段：
+
+| 响应字段 | 配置字段 | 用途 |
+| --- | --- | --- |
+| `access_token` | `accessToken` | 搜索、分集、播放 API 的访问令牌 |
+| `refresh_token` | `refreshToken` | 自动续期；仅填写此项也能在首次调用时取得访问令牌 |
+| `expires_at` | `expireTime` | 可选，Unix 秒。插件优先读取访问令牌中的到期时间 |
+
+访问令牌临近到期（5 分钟内）时，插件会在下次请求前续期。收到 HTTP 401 或播放接口的 `unauthenticated` 后，插件可续期并重试一次。续期返回的新令牌会写回本机的 `xifan.json`，配置目录需可写。只填写 `accessToken` 时，需要手动更新过期的令牌。
+
+本机和 GitHub Actions 建议分别登录获取独立会话，以免一端续期后另一端继续使用旧的刷新令牌。Actions 只更新当次运行的文件；下次运行仍从 `XIFAN_CONFIG_JSON` 创建配置。
+
 ## GitHub Actions 配置
 
 `.github/workflows/ffmpeg.yaml` 在启动服务前，从仓库的 Actions Secrets 生成配置文件。在仓库 **Settings → Secrets and variables → Actions → New repository secret** 中设置：
@@ -96,6 +122,8 @@ Cookie 续期取决于服务器返回的有效期，不能保证会话无限延�
 |-------------|-------------|----------|
 | `CONFIG_JSON` | `config.json` | 是，原有主配置 |
 | `SORANI_CONFIG_JSON` | `mod/config/sorani.json` | 否，使用 Sorani 登录时填写 |
+| `XIFAN_CONFIG_JSON` | `mod/config/xifan.json` | 否，使用稀饭登录时填写 |
+| `MGNACG_CONFIG_JSON` | `mod/config/mgnacg.json` | 否，使用 mgnacg 登录时填写 |
 | `BAINIAOSHE_CONFIG_JSON` | `mod/config/bainiaoshe.json` | 否，使用白鸟社登录时填写 |
 
 每个 Secret 的值都是对应配置文件的完整 JSON 内容，不是单独的 Cookie 或 Token。例如 `BAINIAOSHE_CONFIG_JSON`：
@@ -112,4 +140,4 @@ Cookie 续期取决于服务器返回的有效期，不能保证会话无限延�
 
 更新 Secret 后需要重新运行工作流，运行中的任务不会自动同步 GitHub Secrets。Cookie 或 Token 过期时，先更新对应 Secret，再启动新任务。
 
-Sorani 令牌续期和白鸟社 Cookie 续期只回写当前运行环境的配置文件，不会同步更新 GitHub Secrets。凭据更新后，启动新的工作流应使用最新配置更新对应 Secret。
+mgnacg 和 Sorani 令牌续期、白鸟社 Cookie 续期只回写当前运行环境的配置文件，不会同步更新 GitHub Secrets。凭据更新后，启动新的工作流应使用最新配置更新对应 Secret。

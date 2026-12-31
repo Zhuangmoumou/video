@@ -10,6 +10,8 @@
  */
 
 const axios = require('axios');
+const path = require('node:path');
+const { createTokenAuth } = require('./lib/tokenAuth');
 const { getAxiosProxyConfig } = require('../src/download/mp4');
 
 const SITE = 'https://next.xifanacg.com';
@@ -37,6 +39,40 @@ const http = axios.create({
         Authorization: `Bearer ${API_KEY}`,
     },
     validateStatus: () => true,
+});
+
+const CONFIG_LABEL = 'mod/config/xifan.json';
+const { getRequestOptions } = createTokenAuth({
+    provider: 'xifan',
+    configFile: path.join(__dirname, 'config', 'xifan.json'),
+    configLabel: CONFIG_LABEL,
+    defaultUserAgent: DEFAULT_UA,
+    requestRefresh(refreshToken, userAgent) {
+        return http.post(API_BASE + '/auth/v1/token?grant_type=refresh_token', { refresh_token: refreshToken }, {
+            headers: { 'User-Agent': userAgent },
+            maxRedirects: 0,
+            proxy: getAxiosProxyConfig(),
+        });
+    },
+    decodeRefresh(payload) {
+        if (!payload?.access_token || !payload?.refresh_token) return null;
+        return {
+            accessToken: payload.access_token,
+            refreshToken: payload.refresh_token,
+            expireTime: payload.expires_at ?? (payload.expires_in > 0
+                ? Math.floor(Date.now() / 1000) + Number(payload.expires_in) : null),
+        };
+    },
+    refreshRejected(response) {
+        if (response.status === 401) return true;
+        return response.status === 400 && (
+            ['refresh_token_not_found', 'refresh_token_already_used', 'session_not_found'].includes(response.data?.error_code) ||
+            /invalid refresh token/i.test(response.data?.msg || response.data?.message || '')
+        );
+    },
+    createLoginError() {
+        return new Error('稀饭刷新令牌已失效，请重新登录并更新 ' + CONFIG_LABEL);
+    },
 });
 
 let playbackQueue = Promise.resolve();
@@ -140,7 +176,21 @@ function retryDelay(error, attempt) {
     return 400 * (attempt + 1);
 }
 
-async function apiRequest(path, { method = 'get', data, signal, retries = 2, headers = {} } = {}) {
+async function apiRequest(path, options = {}) {
+    const { headers, refreshAuth } = await getRequestOptions({ signal: options.signal });
+    try {
+        return await requestWithRetries(path, options, headers);
+    } catch (error) {
+        if (error.status !== 401 && error.apiCode !== 'unauthenticated') throw error;
+        if (!refreshAuth || !await refreshAuth(headers.Authorization)) {
+            error.message += '，请检查 ' + CONFIG_LABEL + ' 中的登录数据';
+            throw error;
+        }
+    }
+    return requestWithRetries(path, options, headers);
+}
+
+async function requestWithRetries(path, { method = 'get', data, signal, retries = 2 }, headers) {
     const url = `${API_BASE}${path.startsWith('/') ? path : `/${path}`}`;
     let lastError;
 
@@ -157,6 +207,7 @@ async function apiRequest(path, { method = 'get', data, signal, retries = 2, hea
                 signal,
                 proxy: getAxiosProxyConfig(),
                 headers: requestHeaders,
+                maxRedirects: headers.Authorization || headers.Cookie ? 0 : 5,
             });
             if (response.status < 200 || response.status >= 300) {
                 throw responseError(response);

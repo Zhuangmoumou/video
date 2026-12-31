@@ -59,6 +59,8 @@ jobs:
           CONFIG_JSON: ${{ secrets.CONFIG_JSON }}
           SORANI_CONFIG_JSON: ${{ secrets.SORANI_CONFIG_JSON }}
           BAINIAOSHE_CONFIG_JSON: ${{ secrets.BAINIAOSHE_CONFIG_JSON }}
+          MGNACG_CONFIG_JSON: ${{ secrets.MGNACG_CONFIG_JSON }}
+          XIFAN_CONFIG_JSON: ${{ secrets.XIFAN_CONFIG_JSON }}
         run: |
           node <<'NODE'
           const fs = require('node:fs');
@@ -67,6 +69,8 @@ jobs:
             ['CONFIG_JSON', 'config.json', true],
             ['SORANI_CONFIG_JSON', 'mod/config/sorani.json', false],
             ['BAINIAOSHE_CONFIG_JSON', 'mod/config/bainiaoshe.json', false],
+            ['MGNACG_CONFIG_JSON', 'mod/config/mgnacg.json', false],
+            ['XIFAN_CONFIG_JSON', 'mod/config/xifan.json', false],
           ];
           const configs = [];
           for (const [name, file, required] of definitions) {

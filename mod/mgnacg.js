@@ -14,11 +14,15 @@
  * 未指定 source_id 时，meta 结果按线路优先级返回全部可用线路（默认线路优先）。
  */
 
+const { createMgnacgAuth } = require('./lib/mgnacgAuth');
+const path = require('node:path');
 const axios = require('axios');
 const { getAxiosProxyConfig } = require('../src/download/mp4');
 const { throwIfAborted, isAbortError, sleep } = require('../src/utils/abort');
 
 const SITE = 'https://mgnacg.com';
+const CONFIG_LABEL = 'mod/config/mgnacg.json';
+const CONFIG_FILE = path.join(__dirname, 'config', 'mgnacg.json');
 const API_BASE = `${SITE}/api/v1`;
 const SITE_HOSTS = new Set(['mgnacg.com', 'www.mgnacg.com']);
 const DEFAULT_UA =
@@ -51,6 +55,8 @@ function normalizeSite(site) {
     return String(site || SITE).trim().replace(/\/+$/, '') || SITE;
 }
 
+const auth = createMgnacgAuth(CONFIG_FILE, http, getAxiosProxyConfig);
+
 function cleanText(value) {
     const entities = { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'", nbsp: ' ' };
     return String(value ?? '')
@@ -80,6 +86,7 @@ function extractApiErrorDetail(payload) {
     if (typeof payload === 'string') return summarizeTextPayload(payload);
     if (!payload || typeof payload !== 'object') return '';
     if (typeof payload.detail === 'string') return payload.detail.trim();
+    if (typeof payload.detail?.message === 'string') return payload.detail.message.trim();
     if (Array.isArray(payload.detail)) {
         const shortQuery = payload.detail.find(
             (item) => item?.type === 'string_too_short'
@@ -103,6 +110,9 @@ function responseError(response) {
     const error = new Error(
         `mgnacg API HTTP ${response.status}${detail ? `：${detail}` : ` ${response.statusText || ''}`}`.trim(),
     );
+    if (response.status === 401) {
+        error.message += '，请登录 mgnacg 并更新 ' + CONFIG_LABEL + ' 中的 accessToken 或 refreshCookie';
+    }
     error.status = response.status;
     error.retryAfter = response.headers?.['retry-after'];
     return error;
@@ -120,8 +130,25 @@ function retryDelay(error, attempt) {
     return 400 * (attempt + 1);
 }
 
-async function apiRequest(path, { site, params, signal, retries = 2 } = {}) {
-    const baseSite = normalizeSite(site);
+async function apiRequest(path, options = {}) {
+    const site = normalizeSite(options.site);
+    const { signal } = options;
+    throwIfAborted(signal);
+    let login = await auth.load(site, signal);
+    if (login.refreshCookie && !login.headers.Authorization) {
+        login = await auth.refresh(login, signal);
+    } else {
+        try {
+            return await requestWithRetries(path, options, site, login.headers);
+        } catch (error) {
+            if (error.status !== 401 || !login.refreshCookie) throw error;
+            login = await auth.refresh(login, signal);
+        }
+    }
+    return requestWithRetries(path, options, site, login.headers);
+}
+
+async function requestWithRetries(path, { params, signal, retries = 2 }, baseSite, headers) {
     const url = `${baseSite}/api/v1${path.startsWith('/') ? path : `/${path}`}`;
     let lastError;
 
@@ -134,7 +161,8 @@ async function apiRequest(path, { site, params, signal, retries = 2 } = {}) {
                 params,
                 signal,
                 proxy: getAxiosProxyConfig(),
-                headers: { Referer: `${baseSite}/` },
+                maxRedirects: headers.Authorization || headers.Cookie ? 0 : http.defaults.maxRedirects,
+                headers: { ...headers, Referer: `${baseSite}/` },
             });
             if (response.status < 200 || response.status >= 300) {
                 throw responseError(response);
