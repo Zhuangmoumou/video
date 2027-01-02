@@ -955,6 +955,16 @@ async function download(input, options = {}) {
 }
 
 module.exports = {
+    credentials: {
+        label: 'Sorani',
+        fields: [
+            { key: 'accessToken', type: 'token', label: '访问令牌', help: '复制播放 API 请求头中的 Authorization 值。' },
+            { key: 'refreshToken', type: 'token', label: '刷新令牌', help: '来自站点保存的 sorani_auth_token。' },
+            { key: 'expireTime', type: 'text', label: '令牌到期时间', help: '可选，复制站点的 expireTime。' },
+            { key: 'cookie', type: 'cookie', label: 'Cookie', help: '可选，复制站点请求头中的 Cookie。' },
+            { key: 'userAgent', type: 'text', label: 'User-Agent', help: '可选，使用与浏览器一致的请求头。' },
+        ],
+    },
     download,
     search,
     episodes,

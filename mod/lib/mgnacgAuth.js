@@ -1,33 +1,10 @@
-const fs = require('node:fs/promises');
-const { randomUUID } = require('node:crypto');
+const { createModConfigStore } = require('../../src/modConfigStore');
 const { raceWithAbort, throwIfAborted } = require('../../src/utils/abort');
 const { parseSetCookies, mergeCookieUpdates } = require('./bainiaosheCookies');
 
 const CONFIG_LABEL = 'mod/config/mgnacg.json';
 const SITE = 'https://mgnacg.com';
 const REFRESH_PATH = '/api/v1/auth/refresh';
-
-async function readConfig(file) {
-    let raw;
-    try {
-        raw = await fs.readFile(file, 'utf8');
-    } catch (error) {
-        if (error.code === 'ENOENT') return {};
-        throw new Error('无法读取 ' + CONFIG_LABEL + '（' + error.code + '）');
-    }
-
-    let config;
-    try {
-        config = JSON.parse(raw.replace(/^\uFEFF/, ''));
-    } catch {
-        throw new Error(CONFIG_LABEL + ' 不是有效的 JSON');
-    }
-    if (!config || typeof config !== 'object' || Array.isArray(config)) {
-        throw new Error(CONFIG_LABEL + ' 必须是 JSON 对象');
-    }
-
-    return config;
-}
 
 function session(config) {
     function field(name) {
@@ -50,34 +27,31 @@ function session(config) {
 }
 
 function createMgnacgAuth(file, http, getProxyConfig) {
+    const { read: readConfig, transaction } = createModConfigStore(file, CONFIG_LABEL);
     let inFlight;
     let pending;
 
     async function persist() {
-        const current = await readConfig(file);
-        // 续期期间手动替换了登录信息时，优先使用新配置。
-        if (current.refreshCookie !== pending.original.refreshCookie ||
-            current.accessToken !== pending.original.accessToken) {
-            pending = undefined;
-            return session(current);
-        }
-        const next = { ...current, ...pending.fields };
-        const temporary = file + '.' + randomUUID() + '.tmp';
-        try {
-            await fs.writeFile(temporary, JSON.stringify(next, null, 4) + '\n', { mode: 0o600, flag: 'wx' });
-            await fs.rename(temporary, file);
-        } catch {
-            throw new Error('mgnacg 已取得新凭据，请检查 ' + CONFIG_LABEL + ' 的写入权限，下次请求会重试保存');
-        } finally {
-            await fs.unlink(temporary).catch(() => {});
-        }
+        const saved = await transaction(async ({ read, write }) => {
+            const current = await read();
+            if (current.refreshCookie !== pending.original.refreshCookie ||
+                current.accessToken !== pending.original.accessToken) return current;
+
+            const next = { ...current, ...pending.fields };
+            try {
+                await write(next);
+            } catch {
+                throw new Error('mgnacg 已取得新凭据，请检查 ' + CONFIG_LABEL + ' 的写入权限，下次请求会重试保存');
+            }
+            return next;
+        });
         pending = undefined;
-        return session(next);
+        return session(saved);
     }
 
     async function renew(previous) {
         if (pending) return persist();
-        const original = await readConfig(file);
+        const original = await readConfig();
         const current = session(original);
         if (!current.refreshCookie || current.refreshCookie !== previous.refreshCookie ||
             current.headers.Authorization !== previous.headers.Authorization) return current;
@@ -118,7 +92,7 @@ function createMgnacgAuth(file, http, getProxyConfig) {
         if (site !== SITE && site !== 'https://www.mgnacg.com') return { headers: {} };
         if (inFlight) return raceWithAbort(inFlight, signal);
         if (pending) return refresh(undefined, signal);
-        return session(await readConfig(file));
+        return session(await readConfig());
     }
 
     return { load, refresh };

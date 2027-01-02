@@ -710,6 +710,14 @@ async function download(input, options = {}) {
 }
 
 module.exports = {
+    credentials: {
+        label: '稀饭动漫',
+        fields: [
+            { key: 'refreshToken', type: 'token', label: '刷新令牌', help: '复制登录请求 /auth/v1/token 响应中的 refresh_token。' },
+            { key: 'accessToken', type: 'token', label: '访问令牌', help: '可选，对应同一响应中的 access_token。' },
+            { key: 'expireTime', type: 'text', label: '令牌到期时间', help: '可选，对应 expires_at（Unix 秒）。' },
+        ],
+    },
     download,
     search,
     episodes,

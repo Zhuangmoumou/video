@@ -679,6 +679,15 @@ async function download(episodeId, options = {}) {
 }
 
 module.exports = {
+    credentials: {
+        label: 'mgnacg',
+        fields: [
+            { key: 'refreshCookie', type: 'cookie', label: '续期 Cookie', help: '在网络面板的 auth/login → Cookies → Response Cookies 确认名称，再到「应用 → Cookies」找到当前值，按“名称=值”填写。' },
+            { key: 'accessToken', type: 'token', label: '访问令牌', help: '可选，复制业务 API 请求头中的 Authorization。' },
+            { key: 'cookie', type: 'cookie', label: '普通 API Cookie', help: '可选，复制普通 API 请求的 Cookie。' },
+            { key: 'userAgent', type: 'text', label: 'User-Agent', help: '可选，使用与浏览器一致的请求头。' },
+        ],
+    },
     download,
     search,
     episodes,

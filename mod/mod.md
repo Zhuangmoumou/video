@@ -41,6 +41,27 @@ module.exports = { download, search, episodes };
 - `episodes` 的 `series` 可为搜索结果对象、作品编号或作品 URL；`options.maxEpisodes` 限制返回的分集数，`options.signal` 用于中止解析。
 - 插件可以按需要导出 `download`、`search`、`episodes`。下载参数和返回值如下。
 
+### 可选的站点凭据声明
+
+在插件导出对象中添加 `credentials` 后，控制台会自动生成对应的编辑表单。例如：
+
+```js
+module.exports = {
+    download,
+    credentials: {
+        label: '示例站点',
+        fields: [
+            { key: 'cookie', type: 'cookie', label: '会话 Cookie', help: '复制站点请求头中的 Cookie。' },
+            { key: 'accessToken', type: 'token', label: '访问令牌' }
+        ]
+    }
+};
+```
+
+字段名对应 `mod/config/<插件名>.json` 的顶层键，每个字段的 `key`、`type` 和 `label` 必填，`help` 可选。支持 `cookie`、`token` 和单行 `text`。Cookie 默认接受请求头，支持浏览器导出数组的插件可声明 `formats: ['header', 'cookie-editor']`。保存数组时保留域名、路径及有效期等属性，插件负责筛选适用于目标请求的 Cookie。
+
+插件需要回写续期结果时，从 `../src/modConfigStore` 导入 `createModConfigStore(file, label)`。使用 `store.read()` 获取凭据，请求完成后在 `store.transaction(async ({ read, write }) => { … })` 内读取最新配置，比对本次请求使用的凭据，再合并并写入变动字段。网页编辑和插件续期按文件共用同一进程内的队列。
+
 ### 2.1 下载入参 `input`
 
 - 来自请求 JSON 的 **`url` 字段原样传入**，不做协议校验。

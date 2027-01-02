@@ -1,5 +1,5 @@
 const fs = require('node:fs/promises');
-const path = require('node:path');
+const { createModConfigStore } = require('../../src/modConfigStore');
 const { createHash, randomUUID } = require('node:crypto');
 const { validateHeaderValue } = require('node:http');
 const { raceWithAbort, throwIfAborted } = require('../../src/utils/abort');
@@ -106,13 +106,7 @@ function createBainiaosheCookies({
     const checks = new Map();
     const backoffs = new Map();
     let currentFamily = null;
-    let writes = Promise.resolve();
-
-    function enqueue(work) {
-        const result = writes.then(work);
-        writes = result.catch(() => {});
-        return result;
-    }
+    const { read: readConfig, transaction } = createModConfigStore(configFile, configLabel, fileSystem);
 
     function checkKey(family, headers) {
         const credentials = family.managed ? sessionSignature(family.cookie, host) : family.cookie;
@@ -147,22 +141,6 @@ function createBainiaosheCookies({
         });
     }
 
-    async function readConfig() {
-        let raw;
-        try { raw = await fileSystem.readFile(configFile, 'utf8'); }
-        catch (error) {
-            if (error.code === 'ENOENT') return {};
-            throw new Error('无法读取 ' + configLabel + '（' + (error.code || '未知错误') + '）');
-        }
-        let config;
-        try { config = JSON.parse(raw.replace(/^\uFEFF/, '')); }
-        catch (_) { throw new Error(configLabel + ' 不是有效的 JSON'); }
-        if (!config || typeof config !== 'object' || Array.isArray(config)) {
-            throw new Error(configLabel + ' 必须是 JSON 对象');
-        }
-        return config;
-    }
-
     function newFamily(cookie, config, managed) {
         return {
             id: randomUUID(), cookie: Array.isArray(cookie) ? cookie.map((row) => ({ ...row })) : cookie,
@@ -171,21 +149,17 @@ function createBainiaosheCookies({
         };
     }
 
-    async function saveFamily(family, config) {
+    async function saveFamily(family, config, write) {
         if (!family.pending.length || !family.managed || family.detached) return;
         const mergedCookie = mergeCookieUpdates(config.cookie ?? '', family.pending, host);
         const merged = { ...config, cookie: mergedCookie };
         if (family.pending.some((row) => row.name === SESSION_COOKIE && pathMatches(AUTH_PATH, row.path))) {
             merged.cookieExpiresAt = family.expiresAt;
         }
-        const temporary = path.join(path.dirname(configFile), '.' + path.basename(configFile) + '.' + randomUUID() + '.tmp');
         try {
-            await fileSystem.writeFile(temporary, JSON.stringify(merged, null, 4) + '\n', { mode: 0o600, flag: 'wx' });
-            await fileSystem.rename(temporary, configFile);
-        } catch (_) {
+            await write(merged);
+        } catch {
             throw writeError();
-        } finally {
-            await fileSystem.unlink(temporary).catch(() => {});
         }
         family.cookie = mergedCookie;
         family.fileSignature = authSignature(mergedCookie, merged.accessToken);
@@ -197,7 +171,7 @@ function createBainiaosheCookies({
         if (new URL(requestUrl).origin !== new URL(site).origin) return;
         const parsed = parseSetCookies(lines, requestUrl, now());
         if (!parsed.length) return;
-        return enqueue(async () => {
+        return transaction(async ({ write }) => {
             let config;
             if (family.managed && !family.detached) {
                 try {
@@ -221,7 +195,7 @@ function createBainiaosheCookies({
             family.pending = compactUpdates([...family.pending, ...updates]);
             try {
                 if (!config) throw writeError();
-                await saveFamily(family, config);
+                await saveFamily(family, config, write);
             }
             catch (_) {
                 if (strict) throw writeError();
@@ -282,7 +256,7 @@ function createBainiaosheCookies({
 
     async function requestContext(options = {}) {
         throwIfAborted(options.signal);
-        const prepared = await enqueue(async () => {
+        const prepared = await transaction(async ({ write }) => {
             throwIfAborted(options.signal);
             const config = await readConfig();
             const token = headerValue(options.accessToken ?? config.accessToken ?? '', 'accessToken').replace(/^Bearer\s+/i, '');
@@ -302,7 +276,7 @@ function createBainiaosheCookies({
                     currentFamily = newFamily(cookie, config, true);
                 }
                 family = currentFamily;
-                if (family.pending.length) await saveFamily(family, config);
+                if (family.pending.length) await saveFamily(family, config, write);
                 else {
                     family.cookie = Array.isArray(cookie) ? cookie.map((row) => ({ ...row })) : cookie;
                     family.expiresAt = config.cookieExpiresAt || '';

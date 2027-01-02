@@ -1,3 +1,4 @@
+const { defineCredentials } = require('./modCredentials');
 const fs = require('fs-extra');
 const { MOD_DIR } = require('./config');
 const { sanitizeModName } = require('./utils/validation');
@@ -116,7 +117,9 @@ function normalizeModResult(result) {
 function createModLoader() {
     const mods = new Map();
     const searchMods = new Map();
+    const credentials = new Map();
     const load = () => {
+        credentials.clear();
         mods.clear();
         searchMods.clear();
         const files = fs.existsSync(MOD_DIR) ? fs.readdirSync(MOD_DIR).filter((file) => file.endsWith('.js')) : [];
@@ -133,6 +136,13 @@ function createModLoader() {
                 if (!entry.download && !entry.search) {
                     console.error(`[Mod] 跳过 ${file}: 未导出 download 或 search 函数`);
                     continue;
+                }
+                if (mod.credentials !== undefined) {
+                    try {
+                        credentials.set(name, defineCredentials(name, mod.credentials));
+                    } catch (error) {
+                        console.error(`[Mod] 跳过 ${file} 的凭据声明: ${error.message}`);
+                    }
                 }
                 if (entry.download) mods.set(name, entry);
                 if (entry.search) searchMods.set(name, entry);
@@ -160,7 +170,7 @@ function createModLoader() {
         if (!mod) throw new Error(`未找到搜索插件: ${normalized}（已加载: ${[...searchMods.keys()].join(', ') || '无'}）`);
         return mod;
     };
-    return { mods, searchMods, load, get, getSearch };
+    return { mods, searchMods, credentials, load, get, getSearch };
 }
 
 module.exports = { createModLoader, normalizeModResult, normalizeCutRanges, parseTimeToSeconds };

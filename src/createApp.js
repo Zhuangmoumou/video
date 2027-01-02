@@ -2,7 +2,7 @@ const express = require('express');
 const fs = require('fs-extra');
 const path = require('path');
 const {
-    PUBLIC_DIR, OUT_DIR, API_DEFAULT_RESOLUTION, RESOLUTION_PRESETS,
+    MOD_DIR, PUBLIC_DIR, OUT_DIR, API_DEFAULT_RESOLUTION, RESOLUTION_PRESETS,
     getCompressionProfile, getOriginConfig, getDefaultNamingMode, getUiNamingOptions
 } = require('./config');
 const { createLogStore, installConsoleCapture } = require('./logStore');
@@ -16,6 +16,7 @@ const { createCatalogService } = require('./catalogService');
 const { createWsApi } = require('./wsApi');
 const { splitTaskUrls, splitTaskFiles, sanitizeModName } = require('./utils/validation');
 const createAuthRouter = require('./routes/auth');
+const createCredentialsRouter = require('./routes/credentials');
 const createUiRouter = require('./routes/ui');
 const createTaskRouter = require('./routes/tasks');
 const createLegacyRouter = require('./routes/legacy');
@@ -45,6 +46,9 @@ function createApp() {
         res.setHeader('Content-Security-Policy', "default-src 'self'; script-src 'self'; connect-src 'self'; img-src 'self' data: blob:; style-src 'self' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com data:; object-src 'none'; base-uri 'self'; frame-ancestors 'none'; form-action 'self'");
         next();
     });
+    app.use('/api/ui/credentials', createCredentialsRouter({
+        auth, providers: modLoader.credentials, configDir: path.join(MOD_DIR, 'config')
+    }));
     app.use(express.json({ limit: '256kb' }));
     app.use(express.text({ type: '*/*', limit: '256kb' }));
     app.use(express.urlencoded({ extended: true, limit: '256kb' }));

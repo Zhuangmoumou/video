@@ -1,6 +1,5 @@
 const fs = require('node:fs/promises');
-const path = require('node:path');
-const { randomUUID } = require('node:crypto');
+const { createModConfigStore } = require('../../src/modConfigStore');
 const { raceWithAbort, throwIfAborted } = require('../../src/utils/abort');
 
 const REFRESH_MARGIN_MS = 5 * 60 * 1000;
@@ -76,25 +75,7 @@ function createTokenAuth({
         return value.trim();
     }
 
-    async function readConfig() {
-        let raw;
-        try {
-            raw = await fileSystem.readFile(configFile, 'utf8');
-        } catch (error) {
-            if (error.code === 'ENOENT') return {};
-            throw new Error('无法读取 ' + configLabel + '（' + (error.code || '未知错误') + '）');
-        }
-        let config;
-        try {
-            config = JSON.parse(raw.replace(/^\uFEFF/, ''));
-        } catch (_) {
-            throw new Error(configLabel + ' 不是有效的 JSON');
-        }
-        if (!config || typeof config !== 'object' || Array.isArray(config)) {
-            throw new Error(configLabel + ' 必须是 JSON 对象');
-        }
-        return config;
-    }
+    const { read: readConfig, transaction } = createModConfigStore(configFile, configLabel, fileSystem);
 
     function buildHeaders(config, options) {
         const values = {};
@@ -121,21 +102,18 @@ function createTokenAuth({
     }
 
     async function saveIssuedTokens(issued, expected) {
-        let temporary;
         try {
-            const current = await readConfig();
-            if (!sameCredentials(current, expected)) return current;
-            const merged = { ...current, ...authFields(issued) };
-            temporary = path.join(path.dirname(configFile), '.' + path.basename(configFile) + '.' + randomUUID() + '.tmp');
-            await fileSystem.writeFile(temporary, JSON.stringify(merged, null, 4) + '\n', { mode: 0o600, flag: 'wx' });
-            await fileSystem.rename(temporary, configFile);
-            return merged;
+            return await transaction(async ({ read, write }) => {
+                const current = await read();
+                if (!sameCredentials(current, expected) || current.expireTime !== expected.expireTime) return current;
+                const merged = { ...current, ...authFields(issued) };
+                await write(merged);
+                return merged;
+            });
         } catch (_) {
             // Keep the issued refresh token in memory: the old one may have rotated.
             throw refreshError(provider + ' 登录凭据已刷新但无法保存到 ' + configLabel +
                 '，请检查配置目录的写入权限；下一次操作会重试保存', provider.toUpperCase() + '_CONFIG_WRITE_FAILED');
-        } finally {
-            if (temporary) await fileSystem.unlink(temporary).catch(() => {});
         }
     }
 

@@ -90,11 +90,16 @@ Cookie 续期取决于服务器返回的有效期，不能保证会话无限延�
 
 ## mgnacg 登录配置
 
-将 `mgnacg.example.json` 复制为同目录的 `mgnacg.json`。配置自动续期只需填写 `refreshCookie`：
+首次配置时，在 Web 控制台打开「站点凭据 → mgnacg」，只需填写「续期 Cookie」。以下步骤适用于 Chrome 和 Edge。
 
-1. 在浏览器登录 `https://mgnacg.com`，打开开发者工具的 Network（网络），刷新页面。
-2. 筛选 `auth/refresh`，选中成功的 `POST /api/v1/auth/refresh` 请求。复制 **Request Headers（请求标头）** 中完整的 `Cookie` 值，填入 `refreshCookie`。
-3. 保存配置后执行一次插件搜索。`accessToken` 可以留空，插件会使用该 Cookie 换取访问令牌并写回文件。配置目录需要可写。
+1. 在 `https://mgnacg.com` 打开开发者工具（F12），切到「网络（Network）」后登录。若已登录且不确定 Cookie 名称，可以重新登录一次以记录登录请求。
+2. 在网络面板筛选 `auth/login`，选择成功的 `POST /api/v1/auth/login`。打开「Cookies → Response Cookies」，记下登录时设置的续期 Cookie 的 **Name**。如果有多项，可结合 **Path** 判断其适用范围，例如路径 `/api/v1/auth` 覆盖续期接口 `/api/v1/auth/refresh`。
+3. 切到「应用（Application）→ 存储（Storage）→ Cookies」，选择 `https://mgnacg.com`。按刚才的名称和路径找到对应条目，将 **Name** 和当前的 **Value** 拼成 `名称=值`，粘贴到控制台的「续期 Cookie」，点击「保存修改」。
+4. 首次配置时将「访问令牌」留空，选择 mgnacg 搜索一次。成功后重新打开「站点凭据」，「访问令牌」会显示「已填写」。
+
+**网络面板里没有 `auth/refresh` 时也可以按上述步骤填写。** 网页会在需要恢复会话或处理认证失败时请求续期。如果已经捕获到成功的 `POST /api/v1/auth/refresh`，也可以参考它的请求头 `Cookie` 确认发送了哪些键值；若该响应轮换了 Cookie，以「应用 → Cookies」里的当前值为准。
+
+直接编辑文件时，将 `mgnacg.example.json` 复制为同目录的 `mgnacg.json`，把同样的 `名称=值` 填入 `refreshCookie`。插件会将取得的访问令牌写回该文件，配置目录需要可写。
 
 插件只将 `refreshCookie` 发送到续期接口。已有访问令牌时先使用它；业务接口返回 HTTP 401 后，共享同一次续期请求的并发调用会使用新令牌各自重试一次。续期响应带有适用于该接口的 `Set-Cookie` 时，插件会合并到 `refreshCookie` 并与访问令牌一并保存。续期会话失效时，重新登录并更新 `refreshCookie`。
 

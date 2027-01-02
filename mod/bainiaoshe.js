@@ -281,7 +281,17 @@ async function download(input, options = {}) {
     };
 }
 
-module.exports = { download, search, episodes, normalizeInput, buildPageUrl, SITE };
+module.exports = {
+    credentials: {
+        label: '白鸟社',
+        fields: [
+            { key: 'cookie', type: 'cookie', label: '会话 Cookie', formats: ['header', 'cookie-editor'], help: '从 bainiaoshe.com 的 /api/auth 请求复制完整 Cookie，或粘贴 Cookie-Editor 导出的 JSON 数组。' },
+            { key: 'accessToken', type: 'token', label: '访问令牌', help: '可选，使用 Bearer 令牌登录时填写。' },
+            { key: 'userAgent', type: 'text', label: 'User-Agent', help: '可选，使用与浏览器一致的请求头。' },
+        ],
+    },
+    download, search, episodes, normalizeInput, buildPageUrl, SITE,
+};
 
 if (require.main === module) {
     const input = process.argv[2];

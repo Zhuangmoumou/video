@@ -281,6 +281,7 @@ mp4/                     下载/输出目录
 4. **实时进度**：流式显示解析、下载、压缩进度
 5. **文件管理**：查看已完成的文件列表，支持下载
 6. **站点快捷跳转**：根据 `config.json` 的 origin 配置，输入编号直接打开对应站点
+7. **站点凭据**：点击控制台顶部的「站点凭据」，选择站点并按字段提示粘贴 Cookie 或令牌，点击「保存修改」。输入框留空保留已有值，勾选「保存时清除」可删除对应凭据。保存到当前服务的插件配置文件，下次插件操作时生效。
 
 ---
 
@@ -310,6 +311,14 @@ Web 控制台继续使用 `/api/task/*`（Cookie 鉴权），旧客户端的 `PO
 #### GET /api/ui/bootstrap
 
 获取控制台启动数据（状态、已加载插件、输出文件列表）。
+
+#### GET /api/ui/credentials
+
+返回声明了凭据的站点、字段说明和每个字段的 `configured` 状态。已有值仅保存在服务端。
+
+#### PATCH /api/ui/credentials/:mod
+
+使用控制台会话提交同源 JSON 请求。例如 `{"refreshCookie":"session=example","accessToken":null}` 将替换续期 Cookie 并清除访问令牌。省略的字段保留原值。响应为更新后的站点描述和填写状态。
 
 #### GET /api/ui/state
 
@@ -438,7 +447,7 @@ curl -N -H 'Content-Type: application/json' \
 
 白鸟社使用 `mod/config/bainiaoshe.json`，格式参考 `bainiaoshe.example.json`。配置会话 Cookie 后，每次操作前检查登录状态，自动合并服务器返回的 Cookie 并保存到期时间；支持 Cookie 请求头字符串和 Cookie-Editor 数组，详见 [插件配置说明](mod/config/README.md#白鸟社登录配置)。下载示例：`{ "url": "JMS_ANM_2921-1", "code": 1, "mod": "bainiaoshe" }`。后缀为从 1 开始的列表序号，包含 SP；省略后缀取第 1 集。站点详情使用弹层，搜索结果的 URL 会打开对应站内搜索页，下载请使用分集返回的 `id` / `input`。
 
-mgnacg 使用 `mod/config/mgnacg.json`，将浏览器续期请求的 `Cookie` 值填入 `refreshCookie`，插件会自动取得访问令牌，并在 API 返回 401 时续期。详见 [mgnacg 登录配置](mod/config/README.md#mgnacg-登录配置)。
+mgnacg 首次配置只需填写「站点凭据 → mgnacg → 续期 Cookie」。在浏览器的登录响应中确认 Cookie 名称，再从「应用 → Cookies」复制当前值，以 `名称=值` 的格式保存。详见 [mgnacg 登录配置](mod/config/README.md#mgnacg-登录配置)。
 
 稀饭使用 `mod/config/xifan.json`，支持访问令牌和刷新令牌。填写方式见 [稀饭登录配置](mod/config/README.md#稀饭登录配置)。
 
