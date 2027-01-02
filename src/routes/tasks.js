@@ -132,7 +132,8 @@ module.exports = function createApiRouter(deps) {
         serverState.taskLockToken = taskLockToken;
         serverState.isBusy = true;
         serverState.currentCode = taskCode;
-        taskManager.prepare(taskLockToken, { items });
+        const record = taskManager.prepare(taskLockToken, { items });
+        res.write(JSON.stringify({ type: 'accepted', taskId: record.taskId }) + '\n');
         res.setTimeout(0); // 禁用超时（长任务）
 
         const reportCompressionProfile = body.resolution != null && String(body.resolution).trim() !== '';

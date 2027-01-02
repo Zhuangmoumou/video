@@ -2,6 +2,27 @@
 
 插件需要的配置、Cookie 等辅助文件统一放在 `mod/config/` 下。建议使用插件名区分，例如 `sorani.json`、`sorani.cookies.txt` 或 `sorani/`。此目录只提交说明和 `*.example.json` 模板，其余文件由 Git 忽略，也不会作为插件加载或通过 Web 接口公开。
 
+## 服务器浏览器登录
+
+白鸟社、mgnacg、Sorani 和稀饭动漫均可在服务器的 Chromium 中登录，保存登录凭据后，插件可使用配置文件搜索、查询分集和解析播放地址。Linux 上默认由服务按站点启动独立的 Chromium 实例和临时桌面。`config.json` 里省略该站点的 `siteBrowsers` 条目即可使用本机模式。
+
+本机需要支持沙箱的普通运行账号、有界面的 Chrome 或 Chromium，以及 `Xtigervnc`。Debian/Ubuntu 的桌面组件可用 `sudo apt install tigervnc-standalone-server` 安装。浏览器优先使用 `PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH` 指定的可执行文件，其次是系统 Google Chrome，最后是通过 `pnpm exec playwright install chromium` 安装的浏览器。
+
+在「站点凭据」选择站点并点「打开站点浏览器」。原站页面占满工具栏下方的空间，登录后点顶部的「验证并保存凭据」，即可将本次登录信息写入所选插件的配置文件。面板显示验证结果和已填写的字段名。点「关闭窗口」可暂时收起画面，下次打开可继续。桌面通过当前会话独享的 Unix 套接字和控制台的 WebSocket 显示。远程部署使用 HTTPS，并让反向代理转发 `/ws/site-browser/` 的 WebSocket 升级请求；本机可使用 `http://localhost`。
+
+验证并写入配置成功后，服务会结束站点浏览器并收起浮层。验证或保存失败时，浮层显示原因，可在当前窗口重试。也可以点「结束会话」直接退出。待验证的浏览器会话在十分钟后由服务定时回收。
+
+| 站点 | 自动获取的字段 | 确认登录的依据 |
+| --- | --- | --- |
+| 白鸟社 | 将适用于 `/api/auth` 的 `jms_session_v1` 存为 `cookie`，同时记录 `userAgent`。 | 浏览器带上 Cookie 请求 `/api/auth?action=me&platform=desktop`，响应包含成功标记和用户资料。 |
+| mgnacg | 从站点 Axios 请求的 Bearer 头取 `accessToken`，从适用于续期接口的 HttpOnly Cookie 中按路径或名称筛选 `refreshCookie`，同时记录 `userAgent`。 | `/api/v1/auth/me` 返回账号 `id`。 |
+| Sorani | 依次在 `localStorage` 和 `sessionStorage` 查找含访问令牌的 `sorani_auth_token`，读取 `accessToken`、`refreshToken` 和 `expireTime`，同时记录 `userAgent`。 | 使用访问令牌请求 `/sorani-cms/api/auth/profile`，检查返回的用户资料。 |
+| 稀饭动漫 | 读取站点的 Supabase 登录 Cookie，遇到分片按序拼接并解码，将 `access_token`、`refresh_token`、`expires_at` 对应写入 `accessToken`、`refreshToken`、`expireTime`。 | 使用访问令牌请求 `/auth/v1/user`，检查返回的账号 `id`。 |
+
+### 可选的外部浏览器服务
+
+已有独立 Selenium 和 VNC 服务时，可在 `config.json` 的 `siteBrowsers.<插件名>` 下填写对应的 `driverPort` 和 `vncPort`。每个站点使用独立端口，服务通过本机回环地址连接。
+
 ## Sorani 登录配置
 
 将 `sorani.example.json` 复制为同目录的 `sorani.json`，填写自己的登录凭据：

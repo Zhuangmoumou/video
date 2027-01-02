@@ -956,6 +956,31 @@ async function download(input, options = {}) {
 
 module.exports = {
     credentials: {
+        browser: {
+            loginUrl: SITE,
+            saveLogin: true,
+            apiOrigin: new URL(API_BASE).origin,
+            check: { path: '/sorani-cms/api/auth/profile', truthy: ['data'] },
+            fetchInPage: async function (options) {
+                const key = 'sorani_auth_token';
+                let session;
+                for (const storage of [localStorage, sessionStorage]) {
+                    try { session = JSON.parse(storage.getItem(key)); } catch { continue; }
+                    if (session?.accessToken) break;
+                }
+                const token = session?.accessToken;
+                if (!token) return { status: 401 };
+                const response = await fetch(options.url, {
+                    headers: { Authorization: 'Bearer ' + token }, redirect: 'error',
+                    cache: 'no-store', signal: AbortSignal.timeout(20000)
+                });
+                const data = await response.json().catch(() => null);
+                if (Number(data?.code) === 401) return { status: 401 };
+                const credentials = { accessToken: token, refreshToken: session.refreshToken || null,
+                    expireTime: session.expireTime ? String(session.expireTime) : null, cookie: null, userAgent: navigator.userAgent };
+                return { status: response.status, data, credentials };
+            }
+        },
         label: 'Sorani',
         fields: [
             { key: 'accessToken', type: 'token', label: '访问令牌', help: '复制播放 API 请求头中的 Authorization 值。' },

@@ -1,0 +1,21 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>站点登录窗口</title>
+    <link rel="icon" type="image/svg+xml" href="/ui/glyphs.svg">
+    <link rel="stylesheet" href="/ui/styles.css">
+    <script type="module" src="/ui/site-browser.js"></script>
+</head>
+<body class="site-desktop">
+    <p id="desktop-status" role="status">正在连接站点浏览器…</p>
+    <form id="desktop-auth" hidden>
+        <label>远程桌面密码 <input name="password" type="password" autocomplete="off" required></label>
+        <button class="button button-small" type="submit">连接</button>
+    </form>
+    <div id="desktop-screen"></div>
+    <button type="button" id="open-keyboard" class="button button-small" hidden>键盘</button>
+    <input id="touch-editor" aria-label="远程浏览器输入" tabindex="-1" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false">
+</body>
+</html>

@@ -8,10 +8,95 @@
     const save = document.getElementById('save-credentials');
     const close = document.getElementById('close-credentials');
     const endpoint = '/api/ui/credentials';
+    const browser = document.getElementById('credential-browser');
+    const viewer = document.getElementById('credential-viewer');
+    const overlay = document.getElementById('browser-dialog');
+    const feedback = document.getElementById('viewer-feedback');
     let providers = new Map();
     let selected;
     let loading;
     let saving = false;
+
+    function hideViewer() {
+        if (overlay.open) overlay.close();
+        feedback.textContent = '';
+        viewer.removeAttribute('src');
+    }
+
+    function showBrowser(state) {
+        if (state !== 'pending') hideViewer();
+        browser.hidden = !state;
+        document.getElementById('browser-site').textContent = providers.get(selected)?.label || '站点浏览器';
+        document.getElementById('browser-state').textContent = ({
+            closed: '站点浏览器已关闭', pending: '站点浏览器等待验证',
+            closing: '站点浏览器正在关闭'
+        })[state] || '';
+        browser.querySelector('[data-browser="open"]').textContent = '打开站点浏览器';
+        for (const panel of [browser, overlay]) {
+            panel.querySelector('[data-browser="confirm"]').hidden = state !== 'pending';
+        }
+        browser.querySelector('[data-browser="close"]').hidden = state === 'closed';
+    }
+
+    async function browserAction(event) {
+        const action = event.target.closest('[data-browser]')?.dataset.browser;
+        if (!action || saving) return;
+        if (action === 'back') {
+            hideViewer();
+            showBrowser(providers.get(selected).browserState);
+            status.textContent = '';
+            browser.querySelector('[data-browser="open"]').focus();
+            return;
+        }
+        if (action === 'close' && !window.confirm('结束本站点的浏览器会话？下次使用时需要重新登录。')) return;
+        if (action === 'open' && !window.isSecureContext) {
+            status.textContent = '使用远程桌面需要通过 HTTPS 或本机回环地址打开控制台';
+            return;
+        }
+        if (action === 'confirm' && !save.disabled && !window.confirm('用此次登录凭据替换本站点尚未保存的手动修改？')) return;
+        saving = true;
+        editor.disabled = close.disabled = true;
+        if (action === 'open' && !overlay.open) overlay.showModal();
+        const output = overlay.open ? feedback : status;
+        overlay.querySelectorAll('button').forEach(button => { button.disabled = true; });
+        output.textContent = action === 'open' ? '正在连接站点浏览器…' : '正在更新会话状态…';
+        try {
+            const response = await fetch(endpoint + '/' + encodeURIComponent(selected) + '/browser/' + action, {
+                method: 'POST', credentials: 'same-origin', cache: 'no-store'
+            });
+            const result = await response.json();
+            if (response.ok && action === 'open') {
+                viewer.src = result.viewerUrl;
+            }
+            if (result.state) {
+                providers.get(selected).browserState = result.state;
+                showBrowser(result.state);
+            }
+            if (!response.ok) throw new ApiError(result.error || '浏览器请求失败', response.status, result.code);
+            output.textContent = '';
+            if (action === 'confirm') {
+                const provider = providers.get(selected);
+                const account = result.account ? '（' + result.account + '）' : '';
+                provider.fields = result.fields;
+                showProvider();
+                const labels = result.fields.filter(field => field.configured).map(field => field.label);
+                status.textContent = provider.label + account + ' 已保存' + labels.join('、') + '。' +
+                    (result.warning || '站点浏览器已关闭。');
+            }
+        } catch (error) {
+            if (!handleProtectedError(error)) (overlay.open ? feedback : status).textContent = error.message;
+        } finally {
+            saving = false;
+            editor.disabled = close.disabled = false;
+            overlay.querySelectorAll('button').forEach(button => { button.disabled = false; });
+        }
+    }
+    browser.addEventListener('click', browserAction);
+    overlay.addEventListener('click', browserAction);
+    overlay.addEventListener('cancel', event => {
+        event.preventDefault();
+        if (!saving) hideViewer();
+    });
 
     function changes() {
         const patch = {};
@@ -28,9 +113,11 @@
     }
 
     function showProvider() {
+        if (selected !== site.value) hideViewer();
         selected = site.value;
         fields.replaceChildren();
         const provider = providers.get(selected);
+        showBrowser(provider?.browserState);
         status.textContent = provider?.error || '';
         for (const field of provider?.fields || []) {
             const row = document.createElement('div');
@@ -109,6 +196,7 @@
         fields.replaceChildren();
         site.replaceChildren();
         providers.clear();
+        showBrowser(null);
         status.textContent = '';
     });
     form.addEventListener('submit', async event => {

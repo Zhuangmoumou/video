@@ -1,7 +1,7 @@
 const { createApp } = require('./src/createApp');
 const { PORT } = require('./src/config');
 
-const { app, taskManager, wsApi, logStore, restoreConsole } = createApp();
+const { app, taskManager, wsApi, logStore, restoreConsole, siteBrowsers } = createApp();
 const server = app.listen(PORT, () => console.log(`=== 视频服务器启动于 ${PORT} ===`));
 wsApi.attach(server);
 
@@ -17,6 +17,7 @@ async function shutdown(error = null) {
     const closed = new Promise((resolve) => server.close(resolve));
     await wsApi.close();
     await taskManager.stopAndWait();
+    await siteBrowsers.close();
     await taskManager.store.flush();
     await logStore.flush();
     await closed;

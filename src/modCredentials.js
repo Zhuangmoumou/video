@@ -1,17 +1,19 @@
 const { validateHeaderValue } = require('node:http');
+const { defineSiteBrowser } = require('./siteBrowser');
 
 const isObject = (value) => value !== null && typeof value === 'object' && !Array.isArray(value);
 const fieldTypes = new Set(['cookie', 'token', 'text']);
 const cookieFormats = new Set(['header', 'cookie-editor']);
 
 function defineCredentials(name, declaration) {
+    const declaredFields = declaration?.fields ?? (declaration?.browser ? [] : null);
     if (!/^[a-zA-Z0-9_-]+$/.test(name) || !isObject(declaration) ||
         typeof declaration.label !== 'string' || !declaration.label.trim() ||
-        !Array.isArray(declaration.fields) || !declaration.fields.length) {
+        !Array.isArray(declaredFields) || (!declaredFields.length && !declaration.browser)) {
         throw new Error('凭据声明需要站点名称和字段列表');
     }
     const keys = new Set();
-    const fields = declaration.fields.map((field) => {
+    const fields = declaredFields.map((field) => {
         if (!isObject(field) || typeof field.key !== 'string' || !/^[a-zA-Z][a-zA-Z0-9_]*$/.test(field.key) ||
             field.key in Object.prototype || field.key === 'prototype' || keys.has(field.key) ||
             !fieldTypes.has(field.type) || typeof field.label !== 'string' || !field.label.trim() ||
@@ -30,11 +32,13 @@ function defineCredentials(name, declaration) {
         }
         return descriptor;
     });
-    return { name, label: declaration.label, fields };
+    const provider = { name, label: declaration.label, fields };
+    if (declaration.browser !== undefined) provider.browser = defineSiteBrowser(declaration.browser);
+    return provider;
 }
 
 function describeCredentials(provider, config) {
-    return { ...provider, fields: provider.fields.map(field => {
+    return { name: provider.name, label: provider.label, fields: provider.fields.map(field => {
         const value = config[field.key];
         const configured = Array.isArray(value) ? value.length > 0 : String(value ?? '').trim().length > 0;
         return { ...field, configured };

@@ -680,6 +680,30 @@ async function download(episodeId, options = {}) {
 
 module.exports = {
     credentials: {
+        browser: {
+            loginUrl: SITE,
+            saveLogin: true,
+            loginCookie: { field: 'refreshCookie', path: '/api/v1/auth/refresh' },
+            check: { path: '/api/v1/auth/me', truthy: ['id'] },
+            fetchInPage: async function (options) {
+                const entry = document.querySelector('script[type="module"][src*="/assets/index-"]');
+                if (!entry || new URL(entry.src).origin !== location.origin) throw new Error();
+                const exports = await import(entry.src);
+                const client = Object.values(exports).find(value => value?.defaults?.baseURL === '/api/v1' &&
+                    typeof value.get === 'function');
+                if (!client) throw new Error();
+                try {
+                    const response = await client.get(options.url);
+                    const bearer = response.config?.headers?.Authorization;
+                    const credentials = { accessToken: /^Bearer\s+/i.test(bearer || '')
+                        ? bearer.replace(/^Bearer\s+/i, '') : null, refreshCookie: null, cookie: null, userAgent: navigator.userAgent };
+                    return { status: response.status, data: response.data, credentials };
+                } catch (error) {
+                    if (!error.response) throw error;
+                    return { status: error.response.status, data: error.response.data };
+                }
+            }
+        },
         label: 'mgnacg',
         fields: [
             { key: 'refreshCookie', type: 'cookie', label: '续期 Cookie', help: '在网络面板的 auth/login → Cookies → Response Cookies 确认名称，再到「应用 → Cookies」找到当前值，按“名称=值”填写。' },

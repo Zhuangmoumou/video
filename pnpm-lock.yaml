@@ -8,6 +8,9 @@ importers:
 
   .:
     dependencies:
+      '@novnc/novnc':
+        specifier: 1.7.0
+        version: 1.7.0
       axios:
         specifier: ^1.18.1
         version: 1.18.1(debug@4.4.3)
@@ -34,6 +37,9 @@ importers:
         version: 8.23.2
 
 packages:
+
+  '@novnc/novnc@1.7.0':
+    resolution: {integrity: sha512-ucEJOx4T2avIRCleodk7YobZj5O2Ga2AeLfQ69A/yjG9HHba2+PDgwSkN3FttrmG+70ZGx21sElNFouK13RzyA==}
 
   '@types/debug@4.1.13':
     resolution: {integrity: sha512-KSVgmQmzMwPlmtljOomayoR89W4FynCAi3E8PPs7vmDVPe84hT+vGPKkJfThkmXs0x0jAaa9U8uW8bbfyS2fWw==}
@@ -574,6 +580,8 @@ packages:
         optional: true
 
 snapshots:
+
+  '@novnc/novnc@1.7.0': {}
 
   '@types/debug@4.1.13':
     dependencies:

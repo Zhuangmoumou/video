@@ -2,101 +2,87 @@
 <html lang="zh-CN">
 <head>
     <meta charset="utf-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
     <meta name="description" content="Video Console 控制台">
     <title>Video Console</title>
+    <link rel="icon" type="image/svg+xml" href="/ui/glyphs.svg">
     <link rel="stylesheet" href="/ui/styles.css">
+    <script defer src="/ui/task-monitor.js"></script>
     <script defer src="/ui/console.js"></script>
     <script defer src="/ui/credentials.js"></script>
 </head>
 <body class="console-page">
-    <div class="app-shell">
-        <header class="app-header">
-            <div class="app-title">
-                <h1>Video Console</h1>
-                <p>视频下载与处理</p>
+    <header class="app-header">
+        <div class="header-inner">
+            <a class="brand" href="#download"><span class="brand-mark"><svg class="icon" aria-hidden="true"><use href="/ui/glyphs.svg#clapper"></use></svg></span>Video Console</a>
+            <nav class="navigation" aria-label="主导航" data-active="download">
+                <a href="#download" aria-current="page"><svg class="icon" aria-hidden="true"><use href="/ui/glyphs.svg#download"></use></svg>下载</a>
+                <a href="#tasks"><svg class="icon" aria-hidden="true"><use href="/ui/glyphs.svg#tasks"></use></svg>任务</a>
+                <a href="#files"><svg class="icon" aria-hidden="true"><use href="/ui/glyphs.svg#folder"></use></svg>文件</a>
+            </nav>
+            <div class="header-actions">
+                <button class="button" type="button" id="open-credentials" aria-haspopup="dialog" title="站点凭据" aria-label="站点凭据"><svg class="icon" aria-hidden="true"><use href="/ui/glyphs.svg#key"></use></svg><span>站点凭据</span></button>
+                <button class="button icon-button" type="button" id="logout-btn" aria-label="退出登录" title="退出登录"><svg class="icon" aria-hidden="true"><use href="/ui/glyphs.svg#exit"></use></svg></button>
             </div>
-            <div class="status-bar" aria-label="服务状态">
-                <span id="server-status">空闲</span>
-                <span id="api-status">等待加载</span>
-                <button class="button button-quiet" type="button" id="open-credentials" aria-haspopup="dialog">站点凭据</button>
-                <button class="button button-quiet" type="button" id="logout-btn">退出</button>
-            </div>
-        </header>
+        </div>
+    </header>
 
-        <main class="main-grid">
-            <section class="section task-section" aria-labelledby="task-title">
-                <header class="section-header">
-                    <h2 id="task-title">新任务</h2>
-                    <div class="task-code">
-                        <span id="task-id">#000000</span>
-                        <button class="button button-small" type="button" id="regen-code">换编号</button>
-                    </div>
-                </header>
-
-                <form id="task-form" class="task-form">
-                    <label class="field origin-field">
-                        <span>来源</span>
-                        <select id="origin-select"></select>
+    <main class="workspace">
+        <section data-page="download" aria-labelledby="task-title">
+            <header class="page-heading">
+                <h1 id="task-title" tabindex="-1">新建下载</h1>
+                <div class="task-code">任务编号 <output id="task-id">—</output>
+                    <button class="button icon-button" type="button" id="regen-code" aria-label="换编号" title="换编号"><svg class="icon" aria-hidden="true"><use href="/ui/glyphs.svg#refresh"></use></svg></button>
+                </div>
+            </header>
+            <form id="task-form" class="download-grid">
+                <section class="panel input-panel">
+                    <h2><span class="section-icon"><svg class="icon" aria-hidden="true"><use href="/ui/glyphs.svg#link"></use></svg></span>下载内容</h2>
+                    <label class="field">
+                        <span>链接或剧集编号</span>
+                        <textarea id="input-text" required placeholder="输入完整 URL 或剧集编号，例如 123-1-1"></textarea>
                     </label>
-
-                    <label class="field field-full">
-                        <span>编号或链接</span>
-                        <textarea id="input-text" placeholder="例如：123-1-1 或完整 URL"></textarea>
-                    </label>
-
-                    <label class="field file-field">
+                    <label class="field">
                         <span>文件名</span>
                         <input id="file-input" type="text" placeholder="留空自动生成">
                     </label>
-
-                    <label class="field plugin-field">
-                        <span>插件</span>
-                        <select id="mod-select"></select>
-                    </label>
-
-                    <label class="field resolution-field">
-                        <span>分辨率</span>
-                        <select id="resolution-select"></select>
-                    </label>
-
-                    <label class="field naming-field">
-                        <span>命名方式</span>
-                        <select id="naming-select"></select>
-                    </label>
-
-                    <label class="field field-full source-field">
-                        <span>实际来源</span>
-                        <input id="source-preview" type="text" readonly>
-                    </label>
-
-                    <div class="task-actions field-full">
-                        <button class="button button-primary" type="submit">开始下载</button>
-                        <button class="button" type="button" id="stop-btn">停止任务</button>
-                        <button class="button" type="button" id="clear-log-btn">清空日志</button>
-                        <button class="button button-danger" type="button" id="clear-output-btn">清空输出文件</button>
+                </section>
+                <section class="panel options-panel">
+                    <h2><span class="section-icon"><svg class="icon" aria-hidden="true"><use href="/ui/glyphs.svg#options"></use></svg></span>下载选项</h2>
+                    <div class="option-list">
+                        <label class="option origin-field"><span>来源</span><select id="origin-select"></select></label>
+                        <label class="option"><span>插件</span><select id="mod-select"></select></label>
+                        <label class="option"><span>分辨率</span><select id="resolution-select"></select></label>
+                        <label class="option"><span>命名方式</span><select id="naming-select"></select></label>
                     </div>
-                </form>
-            </section>
-
-            <section class="section search-section" aria-labelledby="search-title">
-                <header class="section-header search-header">
-                    <div>
-                        <h2 id="search-title">搜索与下载</h2>
-                        <p>搜索作品、展开分集，再把选中的分集加入下载任务。</p>
-                    </div>
-                    <div class="search-meta">
-                        <span id="search-source" class="search-source">搜索站点：跟随新任务插件</span>
-                        <span id="search-status" class="search-status" role="status" aria-live="polite">选择插件后输入关键词</span>
-                    </div>
-                </header>
-
+                </section>
+                <a href="#search" class="button search-link"><svg class="icon" aria-hidden="true"><use href="/ui/glyphs.svg#search"></use></svg>搜索番剧</a>
+                <button class="button button-primary start-button" type="submit"><svg class="icon" aria-hidden="true"><use href="/ui/glyphs.svg#download"></use></svg>开始下载</button>
+            </form>
+            <div class="source-field">
+                <label for="source-preview"><svg class="icon" aria-hidden="true"><use href="/ui/glyphs.svg#link"></use></svg>实际来源</label>
+                <input id="source-preview" readonly>
+            </div>
+            <details class="templates-section">
+                <summary><svg class="icon" aria-hidden="true"><use href="/ui/glyphs.svg#layers"></use></svg>来源模板<span class="disclosure"><svg class="icon" aria-hidden="true"><use href="/ui/glyphs.svg#chevron"></use></svg></span></summary>
+                <div id="template-list" class="item-list"></div>
+            </details>
+        </section>
+        <section data-page="search" hidden aria-labelledby="search-title">
+            <header class="page-heading">
+                <div class="heading-group"><a href="#download" class="button icon-button" aria-label="返回下载"><svg class="icon" aria-hidden="true"><use href="/ui/glyphs.svg#back"></use></svg></a>
+                    <h1 id="search-title" tabindex="-1">搜索番剧</h1>
+                </div>
+                <span id="search-source"></span>
+            </header>
+            <div class="panel">
                 <form id="search-form" class="catalog-search-form">
+                    <label class="field"><span>插件</span><select id="search-mod"></select></label>
                     <label class="field search-keyword-field">
                         <span>关键词</span>
                         <input id="search-keyword" type="search" maxlength="100" autocomplete="off" placeholder="输入作品名" required>
                     </label>
-                    <button class="button button-primary search-submit" type="submit" id="search-submit" disabled>搜索</button>
+                    <button class="button button-primary search-submit" type="submit" id="search-submit" disabled><svg class="icon" aria-hidden="true"><use href="/ui/glyphs.svg#search"></use></svg>搜索</button>
                 </form>
 
                 <div id="episode-actions" class="episode-actions" hidden>
@@ -109,34 +95,77 @@
                 </div>
 
                 <div id="search-results" class="catalog-results" aria-live="polite">
-                    <p class="empty-state">搜索结果会显示在这里。</p>
+                    <p id="catalog-empty" class="empty-state">搜索结果会显示在这里。</p>
+                    <div id="catalog-panes" class="catalog-panes" hidden>
+                        <div class="series-pane">
+                            <h2>作品</h2>
+                            <div id="series-list"></div>
+                        </div>
+                        <div class="episode-pane">
+                            <header class="section-header">
+                                <button type="button" class="button button-small return-series" data-catalog-action="return-series">返回作品</button>
+                                <h2 id="episode-title">分集</h2>
+                                <button class="button button-small" type="button" data-catalog-action="select-all" disabled>全选本作</button>
+                            </header>
+                            <div id="episode-results"></div>
+                        </div>
+                    </div>
                 </div>
-            </section>
 
-            <section class="section log-section" aria-labelledby="log-title">
-                <header class="section-header">
-                    <h2 id="log-title">运行日志</h2>
-                    <button class="button button-small" type="button" id="refresh-state">刷新</button>
-                </header>
-                <pre id="log-view" class="log-view" aria-live="polite">正在初始化...</pre>
-            </section>
-
-            <section class="section files-section" aria-labelledby="files-title">
-                <header class="section-header">
-                    <h2 id="files-title">输出文件</h2>
-                    <button class="button button-small" type="button" id="refresh-files">刷新</button>
-                </header>
-                <div id="file-list" class="item-list"></div>
-            </section>
-
-            <section class="section templates-section" aria-labelledby="templates-title">
-                <header class="section-header">
-                    <h2 id="templates-title">来源模板</h2>
-                </header>
-                <div id="template-list" class="item-list"></div>
-            </section>
-        </main>
-    </div>
+                <p id="search-status" role="status">选择插件后输入关键词</p>
+            </div>
+        </section>
+        <section data-page="tasks" hidden aria-labelledby="tasks-title">
+            <header class="page-heading">
+                <h1 id="tasks-title" tabindex="-1">任务监控</h1>
+                <button class="button" id="refresh-state" type="button"><svg class="icon" aria-hidden="true"><use href="/ui/glyphs.svg#refresh"></use></svg>刷新</button>
+            </header>
+            <div class="monitor-grid">
+                <div class="panel task-overview">
+                    <h2><span class="section-icon"><svg class="icon" aria-hidden="true"><use href="/ui/glyphs.svg#activity"></use></svg></span>任务概览</h2>
+                    <p id="task-owner" hidden></p>
+                    <dl>
+                        <dt>任务</dt><dd id="current-task">—</dd>
+                        <dt>进度</dt>
+                        <dd><span id="current-progress">—</span><progress id="progress-track" max="100" aria-label="当前任务进度" hidden></progress></dd>
+                        <dt>当前阶段预计剩余</dt><dd id="task-eta">—</dd>
+                        <dt>运行详情</dt><dd id="task-metrics">—</dd>
+                        <dt>队列</dt><dd id="current-queue">—</dd>
+                    </dl>
+                    <button class="button" id="stop-btn" type="button"><svg class="icon" aria-hidden="true"><use href="/ui/glyphs.svg#stop"></use></svg>停止任务</button>
+                </div>
+                <div class="panel log-panel">
+                    <header class="section-header"><h2><span class="section-icon"><svg class="icon" aria-hidden="true"><use href="/ui/glyphs.svg#terminal"></use></svg></span>运行日志</h2>
+                        <button class="button button-small" id="clear-log-btn" type="button">清空日志</button>
+                    </header>
+                    <div class="log-tools">
+                        <label>来源 <select id="log-source"><option value="all">全部</option><option value="task">全部任务</option><option value="mine">本机任务</option><option value="others">其他客户端任务</option><option value="server">服务端</option></select></label>
+                        <label><input id="issues-only" type="checkbox"> 仅异常</label>
+                        <label><input id="raw-log" type="checkbox"> 原文</label>
+                        <button class="button button-small" type="button" id="log-export">导出完整日志</button>
+                        <button class="button button-small" type="button" id="log-history">更早日志</button>
+                        <button class="button button-small" type="button" id="log-latest" hidden>回到最新</button>
+                    </div>
+                    <p id="monitor-feedback" role="status"></p>
+                    <div id="parsed-logs" class="log-view" tabindex="0" aria-label="日志记录"></div>
+                    <details id="request-details"><summary>本次请求输出</summary>
+                    <pre id="log-view" class="log-view" tabindex="0" aria-label="运行日志" aria-live="polite">正在初始化…</pre></details>
+                </div>
+            </div>
+        </section>
+        <section data-page="files" hidden aria-labelledby="files-title">
+            <header class="page-heading">
+                <div class="heading-group"><h1 id="files-title" tabindex="-1">输出文件</h1><span id="file-count" class="count"></span></div>
+                <button class="button" id="refresh-files" type="button"><svg class="icon" aria-hidden="true"><use href="/ui/glyphs.svg#refresh"></use></svg>刷新</button>
+            </header>
+            <div id="file-list" class="item-list"></div>
+            <div class="file-actions"><span id="file-status" role="status"></span><button class="button button-danger" id="clear-output-btn" type="button"><svg class="icon" aria-hidden="true"><use href="/ui/glyphs.svg#trash"></use></svg>停止任务并清空输出</button></div>
+        </section>
+        <footer class="status-bar">
+            <span class="service-indicator">服务状态 <strong id="server-status">连接中</strong></span>
+            <span><svg class="icon" aria-hidden="true"><use href="/ui/glyphs.svg#monitor"></use></svg><span id="api-status">等待加载</span></span>
+        </footer>
+    </main>
     <dialog id="credential-dialog" aria-labelledby="credential-title">
         <header class="section-header">
             <h2 id="credential-title">站点凭据</h2>
@@ -148,11 +177,30 @@
                     <span>站点</span>
                     <select id="credential-site"></select>
                 </label>
+                <section id="credential-browser" hidden aria-label="站点浏览器">
+                    <p id="browser-state"></p>
+                    <div class="browser-toolbar">
+                        <button class="button button-small" type="button" data-browser="open">打开站点浏览器</button>
+                        <button class="button button-primary button-small" type="button" data-browser="confirm">验证并保存凭据</button>
+                        <button class="button button-small" type="button" data-browser="close">结束会话</button>
+                    </div>
+                </section>
                 <div id="credential-fields"></div>
                 <button class="button button-primary" type="submit" id="save-credentials" disabled>保存修改</button>
             </fieldset>
             <p id="credential-status" class="auth-feedback" role="status"></p>
         </form>
+    </dialog>
+    <dialog id="browser-dialog" aria-labelledby="browser-site">
+        <header class="browser-toolbar">
+            <h2 id="browser-site">站点浏览器</h2>
+            <button class="button button-small" type="button" data-browser="open">重新连接</button>
+            <button class="button button-primary button-small" type="button" data-browser="confirm">验证并保存凭据</button>
+            <button class="button button-small" type="button" data-browser="close">结束会话</button>
+            <button class="button button-small" type="button" data-browser="back">关闭窗口</button>
+        </header>
+        <p id="viewer-feedback" role="status"></p>
+        <iframe id="credential-viewer" title="站点登录浏览器"></iframe>
     </dialog>
 </body>
 </html>

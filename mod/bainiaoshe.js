@@ -284,6 +284,12 @@ async function download(input, options = {}) {
 module.exports = {
     credentials: {
         label: '白鸟社',
+        browser: {
+            loginUrl: SITE,
+            saveLogin: true,
+            loginCookie: { field: 'cookie', path: '/api/auth', name: 'jms_session_v1' },
+            check: { path: '/api/auth?action=me&platform=desktop', truthy: ['success', 'user'] },
+        },
         fields: [
             { key: 'cookie', type: 'cookie', label: '会话 Cookie', formats: ['header', 'cookie-editor'], help: '从 bainiaoshe.com 的 /api/auth 请求复制完整 Cookie，或粘贴 Cookie-Editor 导出的 JSON 数组。' },
             { key: 'accessToken', type: 'token', label: '访问令牌', help: '可选，使用 Bearer 令牌登录时填写。' },

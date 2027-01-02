@@ -1,5 +1,5 @@
 const express = require('express');
-const { getOriginConfig, getDefaultNamingMode } = require('../config');
+const { getOriginConfig, getDefaultNamingMode, OUT_DIR } = require('../config');
 
 module.exports = function createUiRouter({ auth, taskManager, taskService, modLoader, logStore, catalogService }) {
     const router = express.Router();
@@ -8,7 +8,8 @@ module.exports = function createUiRouter({ auth, taskManager, taskService, modLo
 
     // These compatibility resources intentionally remain public.
     router.get('/mod', (req, res) => res.json(['none', ...modLoader.mods.keys()]));
-    router.post('/mod', async (req, res) => {
+    router.post('/api/ui/catalog', requireUiAuth, auth.requireSameOrigin);
+    router.post(['/mod', '/api/ui/catalog'], async (req, res) => {
         res.setHeader('Cache-Control', 'no-store');
         const body = req.body && typeof req.body === 'object' && !Array.isArray(req.body) ? req.body : {};
         const action = String(body.action || body.operation || 'search').trim().toLowerCase();
@@ -87,6 +88,18 @@ module.exports = function createUiRouter({ auth, taskManager, taskService, modLo
             ...uiState,
             defaults: { ...uiState.defaults, naming: defaultNaming }
         });
+    });
+    router.get('/api/ui/monitor', requireUiAuth, (req, res) => {
+        res.setHeader('Cache-Control', 'no-store');
+        res.json({ summary: taskManager.summary(), records: logStore.snapshot() });
+    });
+    router.post('/api/ui/log/export', requireUiAuth, auth.requireSameOrigin, async (req, res) => {
+        res.setHeader('Cache-Control', 'no-store');
+        res.json(await logStore.exportLogs({ format: 'text' }, OUT_DIR));
+    });
+    router.get('/api/ui/log/history', requireUiAuth, async (req, res) => {
+        res.setHeader('Cache-Control', 'no-store');
+        res.json(await logStore.read({ before: req.query.before, direction: 'backward', limit: 100 }));
     });
     router.get('/api/ui/files', requireUiAuth, async (req, res) => {
         res.setHeader('Cache-Control', 'no-store');

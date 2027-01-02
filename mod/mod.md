@@ -62,6 +62,23 @@ module.exports = {
 
 插件需要回写续期结果时，从 `../src/modConfigStore` 导入 `createModConfigStore(file, label)`。使用 `store.read()` 获取凭据，请求完成后在 `store.transaction(async ({ read, write }) => { … })` 内读取最新配置，比对本次请求使用的凭据，再合并并写入变动字段。网页编辑和插件续期按文件共用同一进程内的队列。
 
+### 服务器浏览器会话
+
+需要在原站使用 Cookie 登录的插件，可以在 `credentials` 中声明 `browser`。白鸟社使用以下配置。
+
+```js
+browser: {
+    loginUrl: 'https://bainiaoshe.com',
+    check: { path: '/api/auth?action=me&platform=desktop', truthy: ['success', 'user'] },
+    saveLogin: true,
+    loginCookie: { field: 'cookie', path: '/api/auth', name: 'jms_session_v1' }
+}
+```
+
+`check` 在登录页中发送 GET。HTTP 成功且响应中列出的顶层字段均为真时，核心读取插件声明的登录字段，将其写入插件配置并关闭浏览器。登录页需使用 HTTPS。部署和面板内登录步骤见[站点配置](config/README.md#服务器浏览器登录)。
+
+稀饭动漫和 Sorani 通过 `apiOrigin` 声明站点自己的 HTTPS API 来源。插件可提供独立的异步函数 `fetchInPage(options)`，在原站标签页中调用登录检查接口并返回 `{ status, data, credentials }`。`credentials` 的键对应插件声明的字段。该函数在浏览器中执行，只能使用传入参数和浏览器 API。控制台收到账号显示名和字段填写状态。
+
 ### 2.1 下载入参 `input`
 
 - 来自请求 JSON 的 **`url` 字段原样传入**，不做协议校验。

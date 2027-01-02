@@ -711,6 +711,42 @@ async function download(input, options = {}) {
 
 module.exports = {
     credentials: {
+        browser: {
+            loginUrl: SITE,
+            saveLogin: true,
+            apiOrigin: API_BASE,
+            check: { path: '/auth/v1/user', truthy: ['id'] },
+            fetchInPage: async function (options) {
+                // Supabase SSR may split this site's browser session across numbered cookies.
+                const key = 'sb-rzmsnqblptbceicadbyd-auth-token';
+                let value = (await cookieStore.get(key))?.value || '';
+                if (!value) {
+                    for (let i = 0; ; i++) {
+                        const chunk = await cookieStore.get(key + '.' + i);
+                        if (!chunk) break;
+                        value += chunk.value;
+                    }
+                }
+                if (!value) return { status: 401 };
+                value = decodeURIComponent(value);
+                if (value.startsWith('base64-')) {
+                    const bytes = atob(value.slice(7).replace(/-/g, '+').replace(/_/g, '/'));
+                    value = new TextDecoder().decode(Uint8Array.from(bytes, ch => ch.charCodeAt(0)));
+                }
+                const session = JSON.parse(value);
+                const token = session?.access_token;
+                if (!token) return { status: 401 };
+                const headers = { apikey: options.apiKey, Authorization: 'Bearer ' + token };
+                const response = await fetch(options.url, {
+                    headers,
+                    redirect: 'error', cache: 'no-store', signal: AbortSignal.timeout(20000)
+                });
+                const credentials = { accessToken: token, refreshToken: session.refresh_token || null,
+                    expireTime: session.expires_at ? String(session.expires_at) : null };
+                return { status: response.status, data: await response.json().catch(() => null), credentials };
+            },
+            apiKey: API_KEY
+        },
         label: '稀饭动漫',
         fields: [
             { key: 'refreshToken', type: 'token', label: '刷新令牌', help: '复制登录请求 /auth/v1/token 响应中的 refresh_token。' },

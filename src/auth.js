@@ -114,7 +114,7 @@ const getRequestSessionId = (req) => parseCookieHeader(req.headers.cookie || '')
 const hasSessionCookie = (req) => Boolean(getRequestSessionId(req));
 
 const getClientFingerprint = (req) => crypto.createHash('sha256')
-    .update(`${req.socket?.remoteAddress || ''}\n${req.get('user-agent') || ''}`)
+    .update(`${req.socket?.remoteAddress || ''}\n${req.headers?.['user-agent'] || req.get?.('user-agent') || ''}`)
     .digest('base64');
 
 const cleanupExpiredSessions = () => {

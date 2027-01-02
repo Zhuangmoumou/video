@@ -17,6 +17,7 @@ const { createWsApi } = require('./wsApi');
 const { splitTaskUrls, splitTaskFiles, sanitizeModName } = require('./utils/validation');
 const createAuthRouter = require('./routes/auth');
 const createCredentialsRouter = require('./routes/credentials');
+const { createSiteBrowsers } = require('./siteBrowser');
 const createUiRouter = require('./routes/ui');
 const createTaskRouter = require('./routes/tasks');
 const createLegacyRouter = require('./routes/legacy');
@@ -31,11 +32,13 @@ function createApp() {
     const modLoader = createModLoader();
     const auth = createAuthService();
     const taskManager = createTaskManager(logStore, store);
+    const siteBrowsers = createSiteBrowsers();
     const mediaResolver = createMediaResolver({ serverState: taskManager.state, modLoader });
     const taskService = createTaskService({ taskManager, modLoader, logStore, mediaResolver });
     const catalogService = createCatalogService(modLoader);
-    const wsApi = createWsApi({ auth, taskManager, taskService, catalogService, modLoader, logStore });
+    const wsApi = createWsApi({ auth, taskManager, taskService, catalogService, modLoader, logStore, siteBrowsers });
 
+    const contentPolicy = "default-src 'self'; script-src 'self'; connect-src 'self'; img-src 'self' data: blob:; style-src 'self' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com data:; object-src 'none'; base-uri 'self'; form-action 'self'";
     app.use((req, res, next) => {
         res.setHeader('X-Frame-Options', 'DENY');
         res.setHeader('X-Content-Type-Options', 'nosniff');
@@ -43,15 +46,26 @@ function createApp() {
         res.setHeader('Cross-Origin-Resource-Policy', 'same-origin');
         res.setHeader('Cross-Origin-Opener-Policy', 'same-origin');
         res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=()');
-        res.setHeader('Content-Security-Policy', "default-src 'self'; script-src 'self'; connect-src 'self'; img-src 'self' data: blob:; style-src 'self' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com data:; object-src 'none'; base-uri 'self'; frame-ancestors 'none'; form-action 'self'");
+        res.setHeader('Content-Security-Policy', contentPolicy + "; frame-ancestors 'none'");
         next();
     });
     app.use('/api/ui/credentials', createCredentialsRouter({
-        auth, providers: modLoader.credentials, configDir: path.join(MOD_DIR, 'config')
+        auth, providers: modLoader.credentials, configDir: path.join(MOD_DIR, 'config'), siteBrowsers
     }));
     app.use(express.json({ limit: '256kb' }));
     app.use(express.text({ type: '*/*', limit: '256kb' }));
     app.use(express.urlencoded({ extended: true, limit: '256kb' }));
+
+    app.get('/site-browser/:name', auth.requireUiAuth, (req, res) => {
+        if (!siteBrowsers.viewer(req.params.name, req.auth.session.id)) return res.sendStatus(404);
+        res.setHeader('X-Frame-Options', 'SAMEORIGIN');
+        res.setHeader('Content-Security-Policy', contentPolicy + "; frame-ancestors 'self'");
+        auth.sendUiPage(res, 'site-browser.html');
+    });
+    const noVncRoot = path.resolve(path.dirname(require.resolve('@novnc/novnc')), '..');
+    for (const dir of ['core', 'vendor']) {
+        app.use('/ui/novnc/' + dir, auth.requireUiAuth, express.static(path.join(noVncRoot, dir)));
+    }
 
     const publicAssets = new Set(['login.js', 'styles.css']);
     app.use('/ui', async (req, res, next) => {
@@ -119,7 +133,7 @@ function createApp() {
     }));
 
     modLoader.load();
-    return { app, taskManager, taskService, modLoader, logStore, restoreConsole, wsApi };
+    return { app, taskManager, taskService, modLoader, logStore, restoreConsole, wsApi, siteBrowsers };
 }
 
 module.exports = { createApp };

@@ -283,6 +283,8 @@ mp4/                     下载/输出目录
 6. **站点快捷跳转**：根据 `config.json` 的 origin 配置，输入编号直接打开对应站点
 7. **站点凭据**：点击控制台顶部的「站点凭据」，选择站点并按字段提示粘贴 Cookie 或令牌，点击「保存修改」。输入框留空保留已有值，勾选「保存时清除」可删除对应凭据。保存到当前服务的插件配置文件，下次插件操作时生效。
 
+白鸟社、mgnacg、Sorani 和稀饭动漫都支持在 WebUI 中登录。点「站点凭据」，选择站点并打开站点浏览器，登录画面在独立浮层打开，手机上与屏幕同宽。点按远端输入框可使用手机输入法，也可点画面中的「键盘」。点击「验证并保存凭据」后，服务会写入本站点的配置并关闭浏览器，面板显示各字段的保存状态。详见[服务器浏览器登录](mod/config/README.md#服务器浏览器登录)。
+
 ---
 
 ## API 接口
@@ -315,6 +317,8 @@ Web 控制台继续使用 `/api/task/*`（Cookie 鉴权），旧客户端的 `PO
 #### GET /api/ui/credentials
 
 返回声明了凭据的站点、字段说明和每个字段的 `configured` 状态。已有值仅保存在服务端。
+
+支持站点浏览器的插件还会返回 `browserState`，取值为 `closed`、`pending` 或清理中的 `closing`。已登录的控制台可向 `/api/ui/credentials/:mod/browser/open` 发起同源 POST 请求，将响应的 `viewerUrl` 嵌入独立浏览器窗口。在同一路径下 POST 到 `confirm` 验证登录、保存凭据并关闭浏览器，或 POST 到 `close` 直接结束会话。
 
 #### PATCH /api/ui/credentials/:mod
 
@@ -349,6 +353,7 @@ Web 控制台继续使用 `/api/task/*`（Cookie 鉴权），旧客户端的 `PO
 
 **流式响应示例**：
 ```json
+{"type":"accepted","taskId":"b6298c9c-439f-45e3-882b-73c5cf0861ba"}
 {"type":"msg","content":"🔌 使用插件解析: mgnacg"}
 {"type":"msg","content":"📄 页面标题: 某番剧第3话"}
 {"type":"msg","content":"📥 下载: 45% (23.50/52.00MB) 2.1MB/s"}

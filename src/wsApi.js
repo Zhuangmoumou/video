@@ -8,14 +8,16 @@ const {
 } = require('./config');
 const { terminal } = require('./taskStore');
 const { PROGRESS_UPDATE_INTERVAL_MS } = require('./utils/progress');
+const { createSiteBrowserViewer } = require('./siteBrowserViewer');
 const LOG_BATCH_INTERVAL_MS = 1000;
 
 function apiError(reason, message) { const error = new Error(message); error.reason = reason; return error; }
 
-function createWsApi({ auth, taskManager, taskService, catalogService, modLoader, logStore }) {
+function createWsApi({ auth, taskManager, taskService, catalogService, modLoader, logStore, siteBrowsers }) {
     const store = taskManager.store;
     const wss = new WebSocketServer({ noServer: true, maxPayload: 256 * 1024, perMessageDeflate: false });
     const peers = new Set();
+    const viewer = createSiteBrowserViewer(auth, siteBrowsers);
     const sessions = new Map();
     let server = null;
     let closing = false;
@@ -241,7 +243,8 @@ function createWsApi({ auth, taskManager, taskService, catalogService, modLoader
         };
         if (method === 'system.snapshot') return snapshot(peer, params);
         if (method === 'mod.list') return ['none', ...modLoader.mods.keys()];
-        if (method === 'mod.search' || method === 'mod.episodes') return catalogService.execute({ ...params, action: method.slice(4) }, { signal });
+        if (method === 'mod.search' || method === 'mod.episodes') return catalogService.execute(
+            { ...params, action: method.slice(4) }, { signal });
         if (method === 'task.submit' || method === 'task.submitBatch') return taskService.submitTask(params);
         if (method === 'task.get') {
             if (!params.taskId && (typeof params.requestKey !== 'string' || !params.requestKey)) throw apiError('INVALID_PARAMS', '缺少任务 ID 或提交键');
@@ -393,6 +396,8 @@ function createWsApi({ auth, taskManager, taskService, catalogService, modLoader
     function upgrade(request, socket, head) {
         let pathname;
         try { pathname = new URL(request.url, 'http://localhost').pathname; } catch (_) { socket.destroy(); return; }
+        const match = /^\/ws\/site-browser\/([a-zA-Z0-9_-]+)$/.exec(pathname);
+        if (match && !closing) return viewer.upgrade(request, socket, head, match[1]);
         if (pathname !== '/ws' || closing || peers.size >= 64) { socket.destroy(); return; }
         if (request.headers.origin) {
             try {
@@ -406,6 +411,7 @@ function createWsApi({ auth, taskManager, taskService, catalogService, modLoader
         attach(httpServer) { server = httpServer; server.on('upgrade', upgrade); },
         async close() {
             closing = true; clearInterval(timer); unsubscribe(); server?.removeListener('upgrade', upgrade);
+            viewer.close();
             for (const peer of peers) peer.ws.close(1001, '服务正在退出');
             await new Promise((resolve) => {
                 const deadline = setTimeout(() => { for (const peer of peers) peer.ws.terminate(); resolve(); }, 1000);

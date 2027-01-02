@@ -23,7 +23,7 @@ jobs:
       - name: Install System Dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y ffmpeg lm-sensors
+          sudo apt-get install -y ffmpeg lm-sensors tigervnc-standalone-server
           sensors || true
 
       # 4. 安装 cloudflared
